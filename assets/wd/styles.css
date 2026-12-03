@@ -1110,7 +1110,6 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
 
 .origin-badge.user { color: var(--brand); background: var(--brand-soft); }
 .origin-badge.remote { color: var(--pre); background: var(--pre-soft); }
-.origin-badge.ext { color: var(--suf); background: var(--suf-soft); }
 
 .due-badge {
   font-size: 11px;
@@ -1969,22 +1968,6 @@ body.is-session #pickerSheet:not([hidden]) {
 /* 词库卡片上的「不需要」：次要位置，浅色小按钮 */
 .block-lib-btn { opacity: .75; transition: opacity var(--motion-quick) var(--ease-out); }
 .block-lib-btn:hover { opacity: 1; }
-/* 扩展词包列表：每层一行，名称 + 词数 + 加载/移除 */
-.ext-packs-field { grid-column: 1 / -1; }
-.ext-pack-list { display: flex; flex-direction: column; }
-.ext-pack-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 0;
-  border-bottom: 1px dashed var(--line);
-  font-size: 13px;
-}
-.ext-pack-row:last-child { border-bottom: none; }
-.ep-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ep-flag { margin-left: 6px; font-size: 11px; color: var(--muted); }
-.ep-meta { font-size: 12px; color: var(--muted); white-space: nowrap; }
-.ext-pack-row .btn { flex: none; }
 /* 词卡上的轻量屏蔽入口：不抢发音按钮的视觉权重 */
 .block-word-btn {
   border: 1px solid var(--line);

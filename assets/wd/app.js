@@ -1046,22 +1046,6 @@ let settings = {
 };
 let userWords = [];
 let remoteWords = [];
-/* ---------- 扩展词包（Play B：ECDICT 分层，按需懒加载） ----------
-   未加载的层不进词库，不影响默认包与离线主路径；加载后与内置词合并，
-   同名单词以内置为准。专八/考博为「非官方大纲」近似层（ECDICT 无官方 tag）。 */
-const EXT_PACKS = [
-  { id: 'cet46', name: '四六级', official: true },
-  { id: 'kaoyan', name: '考研', official: true },
-  { id: 'abroad', name: '留学（雅思·托福）', official: true },
-  { id: 'gre', name: 'GRE', official: true },
-  { id: 'tem8', name: '专八（近似）', official: false },
-  { id: 'phd', name: '考博（近似）', official: false }
-];
-const EXT_BASE = './content/extension/';
-let extWords = [];      // 已加载层的词条（origin 'extension'）
-let extStore = {};      // { id: { v, fetchedAt, words: [raw] } }，持久化于 kv.extPacks
-let extBusy = new Set();
-let extManifest = null; // extension/manifest.json，仅用于展示各层词数
 let pasteList = null; // 粘贴批次 { words: [lower], createdAt }，只读内置词库，不写 userWords
 let srsMap = Object.create(null);
 let wrongBook = [];
@@ -1308,7 +1292,6 @@ function library() {
   if (settings.libMode !== 'user') {
     BUILTIN.forEach((w) => { if (!isHiddenWord(w)) list.set(w.lower, w); });
     remoteWords.forEach((w) => { if (!isHiddenWord(w)) list.set(w.lower, w); });
-    extWords.forEach((w) => { if (!isHiddenWord(w) && !list.has(w.lower)) list.set(w.lower, w); });
   }
   if (settings.libMode !== 'builtin') {
     userWords.forEach((w) => { if (!isHiddenWord(w)) list.set(w.lower, w); });
@@ -1363,7 +1346,7 @@ let kvFailCount = 0;
 const KV_LABELS = {
   wrong: '错题本', settings: '设置', stats: '统计', daily: '每日进度',
   markLog: '标记记录', markReportAt: '标记状态', blocked: '屏蔽词',
-  audioProbe: '语音缓存', pasteList: '粘贴列表', extPacks: '扩展词库',
+  audioProbe: '语音缓存', pasteList: '粘贴列表',
   scenePractice: '场景练习', 'scenePractice.v1': '场景练习', 'scenePractice.v2': '场景练习',
   'sceneLibrary.v1': '场景库', 'sceneReview.v1': '下一轮复习'
 };
@@ -1485,8 +1468,6 @@ async function loadState() {
       count: remoteWords.length
     };
   }
-  if (kv.extPacks && typeof kv.extPacks === 'object' && !Array.isArray(kv.extPacks)) extStore = kv.extPacks;
-  rebuildExtWords();
   userWords = (await DB.all('userWords')).map((w) => makeWord(w, 'user')).filter(Boolean);
   pasteList = kv.pasteList && Array.isArray(kv.pasteList.words) && kv.pasteList.words.length
     ? { words: kv.pasteList.words.slice(), createdAt: kv.pasteList.createdAt || Date.now() }
@@ -2042,7 +2023,6 @@ function renderLibrary() {
           ${affixTagsHTML(w)}
           ${w.origin === 'user' ? '<span class="origin-badge user">我的</span>' : ''}
           ${w.origin === 'remote' ? '<span class="origin-badge remote">远端</span>' : ''}
-          ${w.origin === 'extension' ? `<span class="origin-badge ext">${esc((EXT_PACKS.find((p) => p.id === w.extId) || {}).name || '扩展')}</span>` : ''}
           ${dueBadgeHTML(w)}
         </div>
         <div class="ops">
@@ -4851,92 +4831,6 @@ async function loadRootContent(expectedVersion) {
   }
 }
 
-/* ---------- 扩展词包：加载 / 移除 / 列表（Play B） ---------- */
-function rebuildExtWords() {
-  extWords = [];
-  Object.keys(extStore).forEach((id) => {
-    const pack = extStore[id];
-    const list = pack && Array.isArray(pack.words) ? pack.words : [];
-    list.forEach((raw) => {
-      const w = makeWord(raw, 'extension');
-      if (w && w.meanings.length) { w.extId = id; extWords.push(w); }
-    });
-  });
-  saveKV('extPacks', extStore);
-  invalidateLib();
-}
-
-function extPackMeta(id) {
-  const p = extManifest && Array.isArray(extManifest.packs)
-    ? extManifest.packs.find((x) => x.id === id) : null;
-  return p || null;
-}
-
-function renderExtPackList() {
-  const box = $('extPackList');
-  if (!box) return;
-  box.innerHTML = EXT_PACKS.map((p) => {
-    const st = extStore[p.id];
-    const meta = extPackMeta(p.id);
-    const count = st && Array.isArray(st.words) ? st.words.length : (meta ? meta.count : null);
-    const metaText = st
-      ? `已加载 ${count} 词`
-      : (count != null ? `${count.toLocaleString('en')} 词` : '未加载');
-    const flag = p.official ? '' : '<span class="ep-flag">非官方大纲</span>';
-    const action = extBusy.has(p.id)
-      ? '<button class="btn tiny ghost" type="button" disabled>处理中…</button>'
-      : st
-        ? `<button class="btn tiny ghost" type="button" data-ext-action="remove" data-ext-id="${p.id}">移除</button>`
-        : `<button class="btn tiny" type="button" data-ext-action="load" data-ext-id="${p.id}">加载</button>`;
-    return `<div class="ext-pack-row"><span class="ep-name">${esc(p.name)}${flag}</span>` +
-      `<span class="ep-meta">${metaText}</span>${action}</div>`;
-  }).join('');
-}
-
-async function fetchExtManifest() {
-  try {
-    const res = await fetch(EXT_BASE + 'manifest.json', { cache: 'no-cache' });
-    if (res.ok) extManifest = await res.json();
-  } catch (e) { /* 离线或缺失时只显示已加载层 */ }
-  renderExtPackList();
-}
-
-async function loadExtPack(id) {
-  const pack = EXT_PACKS.find((x) => x.id === id);
-  if (!pack || extBusy.has(id)) return;
-  extBusy.add(id);
-  renderExtPackList();
-  try {
-    const res = await fetch(EXT_BASE + id + '.json', { cache: 'no-cache' });
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const data = await res.json();
-    const words = Array.isArray(data.words) ? data.words : [];
-    if (!words.length) throw new Error('词包为空');
-    extStore[id] = { v: String(data.v || ''), fetchedAt: new Date().toISOString(), words };
-    rebuildExtWords();
-    invalidateLib();
-    renderAll();
-    track('ext_pack_load', { id, count: words.length });
-    toast(`已加载「${pack.name}」${words.length} 词`);
-  } catch (e) {
-    toast(`「${pack.name}」加载失败，请检查网络后重试`);
-  }
-  extBusy.delete(id);
-  renderExtPackList();
-}
-
-function removeExtPack(id) {
-  const pack = EXT_PACKS.find((x) => x.id === id);
-  if (!pack || !extStore[id]) return;
-  delete extStore[id];
-  rebuildExtWords();
-  invalidateLib();
-  renderAll();
-  track('ext_pack_remove', { id });
-  toast(`已移除「${pack.name}」`);
-  renderExtPackList();
-}
-
 /* ---------- 远端内容热更新 ---------- */
 async function refreshRemoteContent() {
   if (!/^http/i.test(location.protocol)) return;
@@ -5511,8 +5405,6 @@ function bindEvents() {
     $('settingsModal').hidden = false;
     refreshBlockedUI();
     refreshAudioCacheStat();
-    renderExtPackList();
-    fetchExtManifest();
   };
   if ($('settingsOpenBtn')) $('settingsOpenBtn').addEventListener('click', openSettingsModal);
   if ($('settingsGearBtn')) $('settingsGearBtn').addEventListener('click', openSettingsModal);
@@ -5521,14 +5413,6 @@ function bindEvents() {
     $('settingsModalDone').addEventListener('click', closeSettingsModal);
     $('closeSettingsModal').addEventListener('click', closeSettingsModal);
     $('settingsModal').addEventListener('click', (e) => { if (e.target === $('settingsModal')) closeSettingsModal(); });
-  }
-  if ($('extPackList')) {
-    $('extPackList').addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-ext-action]');
-      if (!btn) return;
-      if (btn.dataset.extAction === 'load') loadExtPack(btn.dataset.extId);
-      else if (btn.dataset.extAction === 'remove') removeExtPack(btn.dataset.extId);
-    });
   }
   if ($('copyBriefBtn')) {
     $('copyBriefBtn').addEventListener('click', () => {
@@ -5902,12 +5786,7 @@ async function init() {
     parseBackup,
     applyBackup,
     DB,
-    get stats() { return stats; },
-    get extWords() { return extWords; },
-    get extStore() { return extStore; },
-    get extManifest() { return extManifest; },
-    loadExtPack,
-    removeExtPack
+    get stats() { return stats; }
   };
   // 页面侧受控存储接口：场景练习（scene.js）只用这两个方法读写自己的 kv 记录，
   // 不复制进度/SRS，也不引入第二个真源。
