@@ -4,6 +4,14 @@
   "private": true,
   "description": "Word Desk inside DeepSeek Harness: same-origin iframe, scene practice and multi-turn dialogue over a one-shot-token LLM bridge",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lllvernan-blip/word-desk-dsh-plugin.git"
+  },
+  "homepage": "https://github.com/lllvernan-blip/word-desk-dsh-plugin#readme",
+  "bugs": {
+    "url": "https://github.com/lllvernan-blip/word-desk-dsh-plugin/issues"
+  },
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -20,6 +28,15 @@
     "smoke": "node test/sw-baseline.mjs --serve"
   },
   "type": "module",
+  "files": [
+    "lib/",
+    "assets/",
+    "cordis.patch.yml",
+    "README.md",
+    "NOTICE.md",
+    "THIRD_PARTY_LICENSES.md",
+    "LICENSE"
+  ],
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",

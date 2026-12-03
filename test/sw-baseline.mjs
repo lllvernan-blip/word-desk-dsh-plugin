@@ -1,6 +1,6 @@
 // Baseline for the /wd static route, one-shot bridge tokens and the Service Worker cache.
 //   npm test        run the checks (Node 24, no dependencies)
-//   npm run smoke   serve the real Host route at http://127.0.0.1:4321/wd/ for browser checks
+//   npm run smoke   serve the real Host route on a free port (prefers 4321) for browser checks
 import { registerHooks } from 'node:module'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -32,14 +32,30 @@ registerHooks({
 })
 const { apply } = await import('../lib/index.js')
 
-const ORIGIN = 'http://127.0.0.1:4321'
+const HOST = '127.0.0.1'
+const PREFERRED_PORT = 4321
+// Filled once a port is known: a probed free port for `npm test`, or the real
+// listening port for `npm run smoke`. Nothing binds 4321 in test mode, so an
+// unrelated process holding it cannot break the suite.
+let ORIGIN
 const SITE = new URL('../assets/wd/', import.meta.url)
 
-function createHost() {
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const probe = createServer()
+    probe.once('error', reject)
+    probe.listen(0, HOST, () => {
+      const { port } = probe.address()
+      probe.close(() => resolve(port))
+    })
+  })
+}
+
+function createHost(origin = ORIGIN) {
   let route, rpc
   apply({
     effect: (fn) => fn(),
-    webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
+    webServer: { getOrigin: () => origin, register(value) { route = value; return () => {} } },
     connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
     llm: { async *stream() { yield { type: 'text-delta', index: 0, text: 'ok' } } },
   }, {})
@@ -79,8 +95,10 @@ function createWorker() {
 }
 
 if (process.argv.includes('--serve')) {
-  const host = createHost()
-  createServer((req, res) => {
+  let host
+  let retried = false
+  let announced = false
+  const server = createServer((req, res) => {
     if (req.method === 'POST' && req.url === '/__test/rpc') {
       let body = ''
       req.on('data', (chunk) => { body += chunk })
@@ -92,8 +110,28 @@ if (process.argv.includes('--serve')) {
     }
     if (!req.url.startsWith('/wd')) { res.writeHead(404); res.end(); return }
     host.route.handler(req, res)
-  }).listen(4321, '127.0.0.1', () => console.log(`Word Desk smoke site: ${ORIGIN}/wd/ (model replies are stubbed; POST /__test/rpc reaches the real bridge handler)`))
+  })
+  const announce = () => {
+    if (announced) return
+    announced = true
+    const { port } = server.address()
+    ORIGIN = `http://${HOST}:${port}`
+    host = createHost(ORIGIN)
+    console.log(`Word Desk smoke site: ${ORIGIN}/wd/ (model replies are stubbed; POST /__test/rpc reaches the real bridge handler)`)
+  }
+  server.on('error', (error) => {
+    if (error.code === 'EADDRINUSE' && !retried && !server.listening) {
+      retried = true
+      console.warn(`[word-desk] ${HOST}:${PREFERRED_PORT} is in use; listening on a free port instead`)
+      server.listen(0, HOST, announce)
+      return
+    }
+    console.error(`[word-desk] smoke server failed: ${error.message}`)
+    process.exitCode = 1
+  })
+  server.listen(PREFERRED_PORT, HOST, announce)
 } else {
+  ORIGIN = `http://${HOST}:${await freePort()}`
   test('/wd serves the site without letting intermediaries cache it', () => {
     const host = createHost()
     const index = readFileSync(new URL('index.html', SITE), 'utf8')
