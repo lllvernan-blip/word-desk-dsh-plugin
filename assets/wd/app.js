@@ -3205,7 +3205,7 @@ function resultHTML(card) {
           ? verdictHTML('skip', '≈', `意思对了，拼写差一点：你写的是 <strong>${esc(card.recallTyped || '')}</strong>，正确拼写 <strong>${esc(w.word)}</strong>。这次算难，拼写错误单独计数。`)
           : card.recallGrade === 'synonym'
             ? verdictHTML('good', '✓', `同义也算对：<strong>${esc(card.recallTyped || '')}</strong> 同样表示这个释义。这题的标准答案是 <strong>${esc(w.word)}</strong>，记不错。`)
-            : verdictHTML('good', '✓', `${card.dir === 'listen' ? '听写正确' : (card.steps.includes('recall') ? '拼写正确' : '答对了')}，本题记为 <strong>${card.rating === 2 ? (card.guessGrade === 'close' ? '困难（拼写差一点，按困难记）' : '困难（答得太快，按困难记）') : card.rating === 4 ? '简单' : '不错'}</strong>。`)
+            : verdictHTML('good', '✓', `${card.dir === 'listen' ? '听写正确' : (card.steps.includes('recall') ? '拼写正确' : '答对了')}，本题记为 <strong>${card.rating === 2 ? (card.spellClose ? '困难（拼写差一点，按困难记）' : '困难（答得太快，按困难记）') : '不错'}</strong>。`)
         : verdictHTML('bad', '×', `这次没${card.dir === 'listen' ? '听对' : (card.steps.includes('recall') ? '拼对' : '答对')}。正确答案是 <strong>${esc(w.word)}</strong>，已自动加入错题本。`)}
       <div class="reveal-box">
         <div class="word-display small">${wordDisplayHTML(w)}</div>
@@ -3883,16 +3883,18 @@ function finishCard(card, correct, opts) {
   const now = Date.now();
   const key = card.word.lower;
   const existing = srsMap[key];
+  const base = existing || FSRS.empty(key);
+  // 拼写差一点（猜义或回忆任一阶段）统一按困难记，并单独记账；核对文案、结果页
+  // 与 spellErrors 都读这一个判定，不再各算各的
+  const close = o.grade === 'close' || card.guessGrade === 'close';
   let rating;
   if (!correct) {
     rating = 1;
   } else {
-    // 选择阶段秒选（< 800ms）即使答对也只记 Hard，避免排除法蒙对；
-    // 拼写差一点（close）同样记 Hard——词义这条轴算会，但不给满格
+    // 选择阶段秒选（< 800ms）即使答对也只记 Hard，避免排除法蒙对
     const fast = card.method === 'choice' && card.guessMs > 0 && card.guessMs < 800;
-    rating = fast || o.grade === 'close' ? 2 : 3;
+    rating = fast || close ? 2 : 3;
   }
-  const base = existing || FSRS.empty(key);
   const rec = FSRS.schedule(base, rating, now);
   const isDrill = session && session.source === 'drill';
   // 专项首次学习的词不占每日新词额度，也不计入今日复习
@@ -3914,7 +3916,7 @@ function finishCard(card, correct, opts) {
   stats.answered = (stats.answered || 0) + 1;
   if (correct) stats.correct = (stats.correct || 0) + 1;
   // 拼写差一点单独立账（猜义或回忆任一阶段差一点都算），不混进词义轴
-  if (o.grade === 'close' || card.guessGrade === 'close') {
+  if (close) {
     d.spellErrors = (d.spellErrors || 0) + 1;
     stats.spellErrors = (stats.spellErrors || 0) + 1;
   }
@@ -3934,6 +3936,7 @@ function finishCard(card, correct, opts) {
   }
 
   card.rating = rating;
+  card.spellClose = close;
   card.record = rec;
   card.result = correct;
   card.recallOk = correct;
