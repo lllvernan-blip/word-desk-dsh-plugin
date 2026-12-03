@@ -192,6 +192,29 @@ if (process.argv.includes('--serve')) {
     assert.ok(texts.reduce((n, t) => n + t.length, 0) <= 24000, 'budget respected')
   })
 
+  test('count truncation keeps a leading system prompt in a long conversation', async () => {
+    let route, rpc, sent
+    apply({
+      effect: (fn) => fn(),
+      webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
+      connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      llm: { async *stream(options) { sent = options.messages; yield { type: 'text-delta', index: 0, text: 'ok' } } },
+    }, {})
+    const res = {}
+    route.handler({ url: '/wd/bridge.js', method: 'GET' }, { writeHead(status, headers) { Object.assign(res, { status, headers }) }, end(body) { res.body = body } })
+    const token = bridgeToken(res.body)
+    // 61 messages: a last-40 slice would drop the system prompt entirely.
+    const messages = [{ role: 'system', text: 'SYSTEM' }]
+    for (let i = 1; i <= 60; i += 1) messages.push({ role: i % 2 ? 'user' : 'assistant', text: 'm' + i })
+    const answer = await rpc('complete', { token, origin: ORIGIN, messages })
+    assert.equal(answer.ok, true)
+    const texts = sent.map((m) => m.content[0].text)
+    assert.equal(sent[0].role, 'system')
+    assert.equal(texts[0], 'SYSTEM')
+    assert.equal(texts[texts.length - 1], 'm60')
+    assert.ok(sent.length <= 41, 'turns stay capped by count')
+  })
+
   test('activation removes only older Word Desk shell caches', async () => {
     const { handlers, state } = createWorker()
     let done
