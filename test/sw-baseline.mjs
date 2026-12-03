@@ -215,6 +215,28 @@ if (process.argv.includes('--serve')) {
     assert.ok(sent.length <= 41, 'turns stay capped by count')
   })
 
+  test('a system prompt that crowds out every turn is refused instead of sent', async () => {
+    let route, rpc, sent
+    apply({
+      effect: (fn) => fn(),
+      webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
+      connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      llm: { async *stream(options) { sent = options.messages; yield { type: 'text-delta', index: 0, text: 'ok' } } },
+    }, {})
+    const res = {}
+    route.handler({ url: '/wd/bridge.js', method: 'GET' }, { writeHead(status, headers) { Object.assign(res, { status, headers }) }, end(body) { res.body = body } })
+    const token = bridgeToken(res.body)
+    // 7 x 4000 = 28000 > MAX_TOTAL_CHARS (24000): the budget keeps the system
+    // prompts and drops the only user turn.
+    const messages = []
+    for (let i = 0; i < 7; i += 1) messages.push({ role: 'system', text: 'S'.repeat(4000) })
+    messages.push({ role: 'user', text: 'hello' })
+    const answer = await rpc('complete', { token, origin: ORIGIN, messages })
+    assert.equal(answer.ok, false)
+    assert.equal(answer.error.code, 'word-desk/empty-prompt')
+    assert.equal(sent, undefined, 'the model must not be called without a user turn')
+  })
+
   test('activation removes only older Word Desk shell caches', async () => {
     const { handlers, state } = createWorker()
     let done
