@@ -168,8 +168,9 @@ button.scene-word:hover span {
 .chat-log {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
   gap: 10px;
-  max-height: min(46vh, 420px);
   margin-top: 16px;
   padding: 4px 2px;
   overflow-y: auto;
@@ -278,6 +279,7 @@ button.scene-word:hover span {
 
 .chat-input-row {
   display: flex;
+  flex: none;
   align-items: flex-end;
   gap: 8px;
   margin-top: 12px;
@@ -1096,6 +1098,8 @@ body.is-session .scene-library-holder {
 }
 
 .scene-layer-body {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -1105,6 +1109,10 @@ body.is-session .scene-library-holder {
 }
 
 .scene-layer-body .scene-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
   margin-top: 0;
   padding-top: 0;
   border-top: 0;

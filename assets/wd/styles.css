@@ -1509,9 +1509,49 @@ body.is-session .topbar,
 body.is-session .tabbar,
 body.is-session .footer { display: none; }
 
-body.is-session .views { padding-top: 20px; }
+body.is-session .app { height: 100dvh; }
+body.is-session .views {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding-top: 20px;
+  padding-bottom: 24px;
+}
 body.is-session .train-sheet { max-width: 780px; }
-body.is-session .view-practice { max-width: 780px; }
+body.is-session .view-practice {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  max-width: 780px;
+}
+body.is-session #sessionSheet:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+body.is-session .session {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+body.is-session .session > .session-top { flex: none; }
+body.is-session .session-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+body.is-session .session-body > .reveal-anim {
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+}
+body.is-session .session-body .action-row { margin-top: auto; }
 
 /* ---------- 14. 响应式 ---------- */
 @media (max-width: 920px) {
