@@ -346,4 +346,16 @@ if (process.argv.includes('--serve')) {
     for (const path of ['/wd/bridge.js', '/wd/bridge.js?v=1', '/wd/%62ridge.js', '/wd/bridge%2ejs', '/wd/%zz']) fetch(path)
     assert.deepEqual(state.intercepted, [])
   })
+
+  test('the audio cache tools target the caches the Service Worker actually writes', () => {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    // audio/ no longer ships, so every mp3 lives in the shell cache under
+    // audio-neural/. Counting or clearing only wtp-audio-v* would leave the
+    // stat at zero and the clear button a no-op.
+    assert.ok(!existsSync(new URL('audio/', SITE)), 'the legacy offline pack must not be expected on disk')
+    assert.match(app, /SHELL_CACHE_PREFIX = 'wtp-shell-'/)
+    assert.match(app, /path\.includes\('\/audio-neural\/'\)/)
+    // 启动与导入都不再请求不存在的 audio/index.json
+    assert.doesNotMatch(app, /loadAudioIndex\(\), loadNeuralIndex\(\)/)
+  })
 }

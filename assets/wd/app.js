@@ -450,14 +450,6 @@ function hasOfflineAudio(word) {
   return !!(key && AUDIO.index && AUDIO.index.words && AUDIO.index.words[key] && !AUDIO_BROKEN.has(audioBrokenKey(key)));
 }
 
-/* 取词音频，超时返回 null；用于进入听音卡时预取，不阻塞答题 */
-function loadAudioWithTimeout(key, ms) {
-  return Promise.race([
-    loadAudioUrl(key),
-    new Promise((resolve) => setTimeout(() => resolve(null), ms || 4000))
-  ]);
-}
-
 /* 离线音频缓存：播过的词按词存进 Cache Storage，断网重载后仍可播放。
    缓存名跟 index.json 的版本号走，音频包重建后旧缓存自然作废。 */
 const AUDIO_CACHE_PREFIX = 'wtp-audio-v';
@@ -498,14 +490,33 @@ function formatBytes(n) {
   return n + ' B';
 }
 
-async function readAudioCacheStat() {
-  if (!('caches' in window)) return { count: 0, bytes: 0 };
-  const names = (await caches.keys()).filter((n) => n.indexOf(AUDIO_CACHE_PREFIX) === 0);
+/* 发音实际落在两个地方：Service Worker 把 audio-neural/ 下的 mp3 与索引存进外壳缓存
+   （wtp-shell-*），老版本的离线包另用过 wtp-audio-v*。只按 wtp-audio-v* 统计/清理，
+   按钮就会对着一个永远不存在的缓存生效。 */
+const SHELL_CACHE_PREFIX = 'wtp-shell-';
+function isAudioUrl(url) {
+  try {
+    const path = new URL(url).pathname;
+    return path.includes('/audio-neural/') || path.includes('/audio/');
+  } catch (e) { return false; }
+}
+async function audioCacheEntries() {
+  if (!('caches' in window)) return [];
+  const names = await caches.keys();
   const items = [];
-  for (const n of names) {
-    const c = await caches.open(n);
-    for (const req of await c.keys()) items.push([c, req]);
+  for (const name of names) {
+    const legacy = name.indexOf(AUDIO_CACHE_PREFIX) === 0;
+    if (!legacy && name.indexOf(SHELL_CACHE_PREFIX) !== 0) continue;
+    const c = await caches.open(name);
+    for (const req of await c.keys()) {
+      if (legacy || isAudioUrl(req.url)) items.push([c, req]);
+    }
   }
+  return items;
+}
+
+async function readAudioCacheStat() {
+  const items = await audioCacheEntries();
   let bytes = 0;
   for (const [c, req] of items) {
     const r = await c.match(req);
@@ -529,18 +540,23 @@ async function clearAudioCache() {
   if (!('caches' in window)) return;
   const offline = typeof navigator.onLine === 'boolean' && !navigator.onLine;
   const msg = offline
-    ? '当前处于离线状态：清理后离线将无法播放离线音频，确定清理？'
-    : '清理后已缓存的词会重新按需下载，确定清理音频缓存？';
+    ? '当前处于离线状态：清理后离线将无法播放已缓存的发音，确定清理？'
+    : '清理后已缓存的发音会重新按需下载，确定清理音频缓存？';
   if (!window.confirm(msg)) return;
   stopAudioFile(); // 先停播：revoke 正在播的 URL 会触发 onerror，被误记成 decode 失败
-  const names = (await caches.keys()).filter((n) => n.indexOf(AUDIO_CACHE_PREFIX) === 0);
-  await Promise.all(names.map((n) => caches.delete(n)));
+  // 只删音频条目：外壳缓存里的词库和页面要留着，否则清理发音会把离线练习一起清掉
+  const items = await audioCacheEntries();
+  await Promise.all(items.map(([c, req]) => c.delete(req)));
+  const legacy = (await caches.keys()).filter((n) => n.indexOf(AUDIO_CACHE_PREFIX) === 0);
+  await Promise.all(legacy.map((n) => caches.delete(n)));
   // 失败名单跟缓存同源，一起清掉
   AUDIO_BROKEN.clear();
   try { localStorage.removeItem(AUDIO_BROKEN_KEY); } catch (e) { /* ignore */ }
-  // 内存里的 blob URL 也一起作废，下次播放重新取片
-  AUDIO.urls.forEach((u) => { try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ } });
-  AUDIO.urls.clear();
+  // 内存里的 blob URL 也一起作废，下次播放重新取
+  [AUDIO.urls, NEURAL.urls].forEach((map) => {
+    map.forEach((u) => { try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ } });
+    map.clear();
+  });
   AUDIO.els.clear();
   await refreshAudioCacheStat();
   toast('音频缓存已清理');
@@ -779,12 +795,24 @@ function loadNeuralIndex() {
 }
 
 function hasNeuralAudio(word) {
-  const key = audioKey(typeof word === 'string' ? word : (word && word.word));
+  return hasNeuralKey(audioKey(typeof word === 'string' ? word : (word && word.word)));
+}
+
+function hasNeuralKey(key) {
   return !!(key && NEURAL.index && NEURAL.index.words && NEURAL.index.words[key]);
 }
 
 function hasPlayableAudio(word) {
   return hasNeuralAudio(word) || hasOfflineAudio(word);
+}
+
+/* 取某个词的发音，超时返回 null；顺序与播放一致：神经语音优先，原离线包兜底 */
+function loadPlayableUrlWithTimeout(key, ms) {
+  const loader = hasNeuralKey(key) ? loadNeuralUrl : loadAudioUrl;
+  return Promise.race([
+    loader(key),
+    new Promise((resolve) => setTimeout(() => resolve(null), ms || 4000))
+  ]);
 }
 
 function loadNeuralUrl(key) {
@@ -3319,9 +3347,9 @@ function applyListenEntry(card) {
   const s = session;
   const key = audioKey(card.word.word);
   if (!key || !hasPlayableAudio(card.word)) { handleListenFailure(card, 'no-file'); return; }
-  if (AUDIO.urls.has(key)) return;
-  // 进入卡片先预取当前词所在分片，最多等 5 秒；失败只降级，不阻塞答题
-  loadAudioWithTimeout(key, 5000).then((url) => {
+  if (NEURAL.urls.has(key) || AUDIO.urls.has(key)) return;
+  // 进入卡片先预取当前词的发音，最多等 5 秒；失败只降级，不阻塞答题
+  loadPlayableUrlWithTimeout(key, 5000).then((url) => {
     if (!url && session === s && currentCard() === card && cardStage(card) === 'listen' && !card.audioPlayed) {
       handleListenFailure(card, 'timeout');
     }
@@ -4300,7 +4328,7 @@ function showImportErrors(errors) {
 function showImportOk(html) { $('importResult').innerHTML = `<div class="import-ok">${html}</div>`; }
 function clearImportMessages() { $('importErrors').innerHTML = ''; $('importResult').innerHTML = ''; }
 
-/* 导入后的音频命中率：拿词去比对 audio/index.json 的真实收录情况，不按假设覆盖率估算 */
+/* 导入后的音频命中率：拿词去比对音频索引的真实收录情况，不按假设覆盖率估算 */
 async function audioCoverageLine(words) {
   const keys = new Set();
   (words || []).forEach((w) => {
@@ -4308,10 +4336,10 @@ async function audioCoverageLine(words) {
     if (k && !isHiddenWord(k)) keys.add(k);
   });
   if (!keys.size) return '';
-  const [idx, nidx] = await Promise.all([loadAudioIndex(), loadNeuralIndex()]);
-  if ((!idx || !idx.words) && (!nidx || !nidx.words)) return '音频命中率暂时无法统计（音频索引没加载到）。';
+  const nidx = await loadNeuralIndex();
+  if (!nidx || !nidx.words) return '音频命中率暂时无法统计（音频索引没加载到）。';
   let hit = 0;
-  keys.forEach((k) => { if ((idx && idx.words && idx.words[k]) || (nidx && nidx.words && nidx.words[k])) hit++; });
+  keys.forEach((k) => { if (nidx.words[k]) hit++; });
   return `其中 ${hit} 个词有可播放音频，其余 ${keys.size - hit} 个词这次用文字练习（不发声）。`;
 }
 
@@ -5803,8 +5831,8 @@ async function init() {
   renderAll();
   showView('practice', { scroll: false });
   maybeShowOnboarding();
-  // 音频索引（约 89KB）后台加载：索引没回来时听音入口先按不可用展示，到达后刷新可用态
-  Promise.all([loadAudioIndex(), loadNeuralIndex()])
+  // 音频索引后台加载：索引没回来时听音入口先按不可用展示，到达后刷新可用态
+  loadNeuralIndex()
     .then(() => { syncListenAvailability(); if (currentCard()) renderSession(); })
     .catch(() => null);
   // 例句旁路（约 264KB）也放后台：默认开启不等于挡首屏，到达后再刷新
