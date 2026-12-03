@@ -4980,7 +4980,10 @@ async function refreshPrivacyInfo() {
   try {
     if ('caches' in window) {
       const keys = (await caches.keys()).filter((k) => k.startsWith('wtp-shell-'));
-      cacheText = keys.length ? `离线缓存 ${keys.sort().pop()}` : '离线缓存未启用';
+      // 外壳缓存名带数字版本号：字典序会把 v9 排在 v80 后面，报出旧缓存
+      const version = (name) => Number(String(name).slice('wtp-shell-v'.length)) || 0;
+      const newest = keys.sort((a, b) => version(a) - version(b)).pop();
+      cacheText = newest ? `离线缓存 ${newest}` : '离线缓存未启用';
     }
   } catch (e) { /* ignore */ }
   el.textContent = `${cacheText} · 应用版本 V${CONFIG.version}`;
@@ -5067,7 +5070,9 @@ function bindEvents() {
   // 关页前仍有待写数据或场景处于暂存/未保存状态时，给出一次明确提示，
   // 避免用户以为已经保存而静默丢掉这一轮对话和草稿。
   window.addEventListener('beforeunload', (event) => {
-    let unsaved = Object.keys(pendingKV).length > 0;
+    // pendingSrs 同样算未保存：这一轮的复习记录写失败后只在下次 flush 重试，
+    // 关页时若没有 pendingKV，用户不会收到任何提示
+    let unsaved = Object.keys(pendingKV).length > 0 || pendingSrs.size > 0;
     if (!unsaved) {
       try {
         unsaved = !!(window.WordDeskScenes && typeof window.WordDeskScenes.hasUnsaved === 'function'
