@@ -1,0 +1,20 @@
+# Demo-video production assets (large; not part of the plugin)
+.demo-video/
+
+# Dependencies
+node_modules/
+
+# OS / editor noise
+.DS_Store
+*.log
+
+# Environment / secrets
+.env
+.env.*
+*.env
+
+# Build & cache
+dist/
+.cache/
+coverage/
+*.tsbuildinfo

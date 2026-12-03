@@ -1,0 +1,162 @@
+// Baseline for the /wd static route, one-shot bridge tokens and the Service Worker cache.
+//   npm test        run the checks (Node 24, no dependencies)
+//   npm run smoke   serve the real Host route at http://127.0.0.1:4321/wd/ for browser checks
+import { registerHooks } from 'node:module'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import vm from 'node:vm'
+
+// The DSH SDK is supplied by the Harness at runtime; this mirrors only the chunk shape Host uses.
+const SDK_STUB = `
+export class BlockAssembler {
+  finish = { kind: 'stop' }
+  parts = []
+  push(chunk) {
+    if (chunk.type === 'finish') this.finish = chunk.reason
+    else if (chunk.type === 'text-delta') this.parts.push({ type: 'text', text: chunk.text })
+  }
+  blocks() { return this.parts }
+}
+export const createSystemMessage = (text) => ({ role: 'system', content: [{ type: 'text', text }] })
+export const createAssistantMessage = (input) => ({ role: 'assistant', ...input })
+export const createUserMessage = (input) => ({ role: 'user', ...input })
+`
+registerHooks({
+  resolve(specifier, context, next) {
+    return specifier === '@deepseek-ai/dsh-llm'
+      ? { url: 'data:text/javascript,' + encodeURIComponent(SDK_STUB), shortCircuit: true }
+      : next(specifier, context)
+  },
+})
+const { apply } = await import('../lib/index.js')
+
+const ORIGIN = 'http://127.0.0.1:4321'
+const SITE = new URL('../assets/wd/', import.meta.url)
+
+function createHost() {
+  let route, rpc
+  apply({
+    effect: (fn) => fn(),
+    webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
+    connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+    llm: { async *stream() { yield { type: 'text-delta', index: 0, text: 'ok' } } },
+  }, {})
+  const request = (url, method = 'GET') => {
+    const res = {}
+    route.handler({ url, method }, { writeHead(status, headers) { Object.assign(res, { status, headers }) }, end(body) { res.body = body } })
+    return res
+  }
+  return { route, request, rpc: (body) => rpc('complete', body) }
+}
+const bridgeToken = (body) => /let token = "([0-9a-f]{16,})"/.exec(String(body))?.[1]
+const askWith = (token) => ({ token, origin: ORIGIN, prompt: 'hello' })
+
+function createWorker() {
+  const handlers = {}
+  const state = { precache: [], deleted: [], intercepted: [] }
+  const cache = { async addAll(requests) { state.precache = requests.map((r) => r.url) }, async put() {}, async match() { return undefined } }
+  const self = {
+    location: new URL(`${ORIGIN}/wd/sw.js`),
+    addEventListener: (name, fn) => { handlers[name] = fn },
+    skipWaiting() {},
+    clients: { claim() {} },
+  }
+  const caches = {
+    open: async () => cache,
+    keys: async () => ['wtp-shell-v1', 'other-plugin', 'wtp-audio-v3'],
+    match: async () => undefined,
+    delete: async (name) => { state.deleted.push(name); return true },
+  }
+  vm.runInNewContext(readFileSync(new URL('sw.js', SITE), 'utf8'), {
+    self, caches, URL, Response,
+    Request: class { constructor(url) { this.url = url } },
+    fetch: async () => new Response('ok'),
+  })
+  const fetch = (path) => handlers.fetch({ request: { method: 'GET', url: ORIGIN + path, headers: new Headers() }, waitUntil() {}, respondWith() { state.intercepted.push(path) } })
+  return { handlers, state, fetch }
+}
+
+if (process.argv.includes('--serve')) {
+  const host = createHost()
+  createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/__test/rpc') {
+      let body = ''
+      req.on('data', (chunk) => { body += chunk })
+      req.on('end', async () => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(await host.rpc(JSON.parse(body || '{}'))))
+      })
+      return
+    }
+    if (!req.url.startsWith('/wd')) { res.writeHead(404); res.end(); return }
+    host.route.handler(req, res)
+  }).listen(4321, '127.0.0.1', () => console.log(`Word Desk smoke site: ${ORIGIN}/wd/ (model replies are stubbed; POST /__test/rpc reaches the real bridge handler)`))
+} else {
+  test('/wd serves the site without letting intermediaries cache it', () => {
+    const host = createHost()
+    const index = readFileSync(new URL('index.html', SITE), 'utf8')
+    for (const url of ['/wd', '/wd/', '/wd/index.html']) {
+      const res = host.request(url)
+      assert.equal(res.status, 200, url)
+      assert.equal(res.headers['cache-control'], 'no-store')
+      assert.equal(res.headers['x-content-type-options'], 'nosniff')
+      assert.equal(String(res.body), index)
+    }
+    assert.equal(host.request('/wd/app.js').headers['content-type'], 'text/javascript; charset=utf-8')
+    assert.equal(host.request('/wd/app.js', 'HEAD').body, undefined)
+    assert.equal(host.request('/wd/missing.js').status, 404)
+    assert.equal(host.request('/wd/index.html', 'POST').status, 404)
+  })
+
+  test('bridge.js embeds a fresh single-use token that the Host accepts exactly once', async () => {
+    const host = createHost()
+    const first = host.request('/wd/bridge.js')
+    const second = host.request('/wd/bridge.js')
+    for (const res of [first, second]) {
+      assert.equal(res.status, 200)
+      assert.equal(res.headers['cache-control'], 'no-store')
+      assert.equal(res.headers['content-type'], 'text/javascript; charset=utf-8')
+    }
+    const token = bridgeToken(first.body)
+    assert.match(token, /^[0-9a-f]{48}$/)
+    assert.notEqual(token, bridgeToken(second.body))
+    const answer = await host.rpc(askWith(token))
+    assert.equal(answer.ok, true)
+    assert.equal(answer.value.text, 'ok')
+    // A replay, which is what a cached bridge.js would produce, must be refused.
+    assert.equal((await host.rpc(askWith(token))).error.code, 'word-desk/bad-token')
+    assert.equal((await host.rpc(askWith(answer.value.nextToken))).ok, true)
+  })
+
+  test('activation removes only older Word Desk shell caches', async () => {
+    const { handlers, state } = createWorker()
+    let done
+    handlers.activate({ waitUntil(promise) { done = promise } })
+    await done
+    assert.deepEqual(state.deleted, ['wtp-shell-v1'])
+  })
+
+  test('shell, content and static requests keep their Service Worker strategies', () => {
+    const { state, fetch } = createWorker()
+    const urls = ['/wd/app.js', '/wd/styles.css', '/wd/content/manifest.json', '/wd/audio-neural/index.json']
+    for (const url of urls) fetch(url)
+    assert.deepEqual(state.intercepted, urls)
+  })
+
+  test('install precaches only files that ship with the site', async () => {
+    const { handlers, state } = createWorker()
+    let done
+    handlers.install({ waitUntil(promise) { done = promise } })
+    await done
+    assert.ok(state.precache.length > 0)
+    for (const url of state.precache) assert.ok(existsSync(new URL(url, SITE)), `precache target is not shipped: ${url}`)
+  })
+
+  test('bridge.js always goes to the network, including encoded and query forms', () => {
+    const { state, fetch } = createWorker()
+    for (const path of ['/wd/bridge.js', '/wd/bridge.js?v=1', '/wd/%62ridge.js', '/wd/bridge%2ejs', '/wd/%zz']) fetch(path)
+    assert.deepEqual(state.intercepted, [])
+  })
+}

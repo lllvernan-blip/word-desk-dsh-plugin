@@ -1,0 +1,681 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light" id="colorSchemeMeta" />
+<meta name="theme-color" content="#f2efe7" id="themeColorMeta" />
+<script>
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem("wd-theme"); } catch (e) { t = null; }
+    if (t !== "light" && t !== "dark") {
+      t = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    }
+    document.documentElement.dataset.theme = t;
+  })();
+</script>
+<meta name="description" content="单词翻译练习台：先按前后缀选一批词，再做中英互译练习，配合间隔重复复习，离线可用。" />
+<title>单词翻译练习台</title>
+<link rel="manifest" href="./manifest.webmanifest" />
+<link rel="icon" href="./icons/icon-192.png" sizes="192x192" />
+<link rel="apple-touch-icon" href="./icons/icon-192.png" />
+<link rel="stylesheet" href="./styles.css?v=2026.12.03.7" />
+<link rel="stylesheet" href="./scene.css?v=2026.12.03.7" />
+</head>
+<body data-current-view="practice">
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-text">
+        <h1 class="brand-title">单词翻译练习台</h1>
+        <span class="brand-sub">WORD DESK · 选词翻译练习</span>
+      </div>
+    </div>
+
+    <nav class="nav" aria-label="主导航">
+      <button type="button" class="nav-item active" data-view="practice">练词</button>
+      <button type="button" class="nav-item" data-view="library">词库</button>
+      <button type="button" class="nav-item" data-view="data">进度</button>
+    </nav>
+
+    <div class="top-actions">
+      <button class="theme-toggle" id="themeToggle" type="button" aria-label="切换显示模式" title="切换显示模式">
+        <svg class="ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path></svg>
+        <svg class="ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"></path></svg>
+      </button>
+      <button class="theme-toggle" id="settingsGearBtn" type="button" aria-label="设置" title="设置">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09A1.65 1.65 0 0 0 15 4.6a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+      </button>
+      <span class="status-chip" title="离线状态"><span class="status-dot" id="netDot"></span><span class="status-text" id="contentStatus">本地词库</span></span>
+      <button class="btn tiny ghost" id="installBtn" type="button" hidden>安装到桌面</button>
+    </div>
+  </header>
+
+  <div class="storage-notice" id="storageNotice" hidden role="status" aria-live="polite"></div>
+
+  <div class="boot-fallback" id="bootFallback" hidden>
+    <div class="boot-fallback-box">
+      <b>页面没有加载完整</b>
+      <p>第一次使用需要联网加载一次词库和程序，之后可以离线使用。请检查网络后重试。</p>
+      <div class="empty-actions">
+        <button class="btn primary" type="button" onclick="location.reload()">重试</button>
+      </div>
+    </div>
+  </div>
+
+  <main class="views">
+    <!-- ================= 练词：选词 → 中英互译 ================= -->
+    <section class="view view-practice" data-view="practice">
+      <div class="home-route" aria-hidden="true">
+        <span class="home-route-step">① 背今天的词</span>
+        <span class="home-route-arrow">→</span>
+        <span class="home-route-step">② 进场景聊</span>
+      </div>
+      <div class="scene-review-holder" id="sceneReview" hidden></div>
+      <div class="home-step-head home-step-head--practice">
+        <span class="home-step-kicker">第一步</span>
+        <h2 class="home-step-title">背今天的词</h2>
+        <p class="home-step-desc">选好词做完一轮；新词会自动归入场景，不用手动整理。</p>
+      </div>
+      <section class="picker-sheet" id="pickerSheet">
+        <div class="picker-primary">
+          <div class="picker-head">
+            <div class="picker-title-block">
+              <h2 class="picker-title">选词，然后做中英互译</h2>
+              <div class="plan-stats" id="planStats"></div>
+            </div>
+          </div>
+
+          <div class="picker-cta">
+            <div class="picker-result">
+              <span class="picker-result-num"><span class="picker-result-label" id="pickerCountLabel">命中</span> <b id="pickerCount">0</b> 词</span>
+              <span class="picker-result-note" id="pickerScopeNote"></span>
+            </div>
+            <div class="picker-actions picker-stack">
+              <details class="picker-modes" id="pickerModes">
+                <summary class="picker-modes-summary" id="pickerModesSummary">本轮：今日复习 · 英译中</summary>
+                <div class="picker-controls">
+                  <div class="seg small direction-seg" id="directionSeg" role="group" aria-label="练习方向">
+                    <button type="button" data-dir="en2zh" class="active">英译中</button>
+                    <button type="button" data-dir="zh2en">中译英</button>
+                    <button type="button" data-dir="listen">听音拼写</button>
+                  </div>
+                  <p class="hint-line direction-note" id="directionNote" hidden></p>
+                  <div class="seg small" id="scopeSeg" role="group" aria-label="取词范围">
+                    <button type="button" data-scope="review" class="active">今日复习计划</button>
+                    <button type="button" data-scope="library">全库</button>
+                  </div>
+                </div>
+              </details>
+              <button class="btn primary lg" id="startPickerBtn" type="button">用这 0 个词开始练习</button>
+              <button class="btn ghost" id="cancelEditBtn" type="button" hidden>返回当前练习</button>
+            </div>
+          </div>
+        <p class="picker-hint" id="pickerHint"></p>
+        <div class="picker-empty" id="pickerEmpty" hidden></div>
+        </div>
+
+        <div class="picker-entries">
+          <button class="picker-entry-btn" id="filterOpenBtn" type="button">
+            <span class="pe-title">分类筛选</span>
+            <span class="pe-meta" id="filterSummary"></span>
+          </button>
+          <button class="picker-entry-btn" id="settingsOpenBtn" type="button">
+            <span class="pe-title">练习设置</span>
+          </button>
+        </div>
+
+        <div class="picker-secondary">
+        <details class="root-drill" id="rootDrill">
+          <summary>
+            <span class="rd-title">词根同族词</span>
+            <span class="rd-meta" id="rootDrillMeta"></span>
+          </summary>
+          <div class="root-drill-body">
+            <div class="root-chips" id="rootDrillChips"></div>
+            <p class="hint" id="rootDrillHint"></p>
+          </div>
+        </details>
+        </div>
+      </section>
+
+      <section class="train-sheet session-sheet" id="sessionSheet" hidden>
+        <div class="drill-note" id="sessionDrillNote" hidden>
+          <b>专项训练</b>
+        </div>
+        <button type="button" class="session-filter" id="sessionFilterBar" title="返回筛选面板，修改后替换本轮队列">
+          <span class="sf-tags" id="sessionFilterTags"></span>
+          <span class="sf-direction" id="sessionFilterDir">英译中</span>
+          <span class="sf-count" id="sessionFilterCount">0 词</span>
+          <span class="sf-edit">修改</span>
+        </button>
+        <div class="session" id="sessionBox">
+          <div class="session-top">
+            <div class="progress-wrap">
+              <div class="progress"><i id="progressBar"></i></div>
+              <div class="progress-meta">
+                <span id="progressMeta">1 / 12</span>
+                <span class="sep">·</span>
+                <span id="sessionStats">正确 0 · 连对 0</span>
+              </div>
+            </div>
+            <button class="btn tiny ghost" id="quitBtn" type="button">结束本轮</button>
+          </div>
+          <div class="session-body" id="sessionBody"></div>
+        </div>
+      </section>
+
+      <div class="home-step-head home-step-head--scenes">
+        <span class="home-step-kicker">第二步</span>
+        <h2 class="home-step-title">进场景，把词说出来</h2>
+        <p class="home-step-desc">对话跟着场景长期保留；点开场景会进入独立对话层，只显示对话本身。</p>
+      </div>
+      <div class="scene-library-holder" id="sceneLibrary"></div>
+    </section>
+
+    <!-- ================= 词库：浏览 / 导入 / 编辑 ================= -->
+    <section class="view view-library" data-view="library" hidden>
+      <section class="library-sheet" id="libraryCard">
+        <div class="view-head">
+          <div>
+            <h2>浏览与管理词条 <span class="head-count" id="libraryCount">0 词</span></h2>
+          </div>
+          <div class="head-tools">
+            <div class="seg small" id="libModeSeg" role="group" aria-label="词库范围">
+              <button type="button" data-mode="all" class="active">全部</button>
+              <button type="button" data-mode="builtin">仅内置</button>
+              <button type="button" data-mode="user">仅我的</button>
+            </div>
+            <button class="btn tiny ghost" id="importBtn" type="button" title="导入 CSV / JSON 词表">导入</button>
+            <button class="btn tiny" id="addWordBtn" type="button">+ 新增</button>
+          </div>
+        </div>
+
+        <div class="filter-panel">
+          <div class="filter-top">
+            <label class="search">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+              <input id="searchInput" type="search" placeholder="搜索单词或中文释义" autocomplete="off" />
+            </label>
+            <div class="selects">
+              <select id="posSelect" aria-label="词性"><option value="">全部词性</option></select>
+              <select id="letterSelect" aria-label="首字母"><option value="">全部字母</option></select>
+            </div>
+          </div>
+
+          <div class="affix-panel">
+            <div class="affix-selected" id="libAffixSelected" hidden></div>
+            <details class="affix-fold" id="libAffixFold">
+              <summary>
+                <span class="affix-fold-title">按分类查看</span>
+                <span class="affix-fold-count" id="libAffixFoldCount"></span>
+              </summary>
+              <div class="affix-fold-body">
+                <div class="affix-block">
+                  <div class="affix-head">前缀</div>
+                  <div class="chip-row">
+                    <div class="chip-wrap chips-pre" id="libPrefixChips"></div>
+                    <button type="button" class="chip expand" data-expand="prefix" hidden>展开</button>
+                  </div>
+                </div>
+                <div class="affix-block">
+                  <div class="affix-head">后缀</div>
+                  <div class="chip-row">
+                    <div class="chip-wrap chips-suf" id="libSuffixChips"></div>
+                    <button type="button" class="chip expand" data-expand="suffix" hidden>展开</button>
+                  </div>
+                </div>
+                <div class="affix-block">
+                  <div class="affix-head">词根</div>
+                  <div class="chip-row">
+                    <div class="chip-wrap chips-root" id="libRootChips"></div>
+                    <button type="button" class="chip expand" data-expand="root" hidden>展开</button>
+                  </div>
+                </div>
+              </div>
+            </details>
+          </div>
+
+          <div class="filter-count">
+            <span><b id="resultCount">0</b> 词 <span id="filterNote"></span></span>
+            <div class="filter-actions">
+              <button class="btn tiny ghost" id="clearFilters" type="button">清空筛选</button>
+              <button class="btn tiny" id="libStartBtn" type="button">用当前筛选开始练习</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="lib-grid" id="libraryGrid"></div>
+        <div class="load-more" id="loadMoreWrap" hidden><button class="btn tiny" id="loadMoreBtn" type="button">显示更多词条</button></div>
+      </section>
+    </section>
+
+    <!-- ================= 进度：图表 / 错题本 ================= -->
+    <section class="view view-data" data-view="data" hidden>
+      <section class="data-sheet">
+        <div class="view-head">
+          <div>
+            <h2>学习数据</h2>
+          </div>
+          <span class="head-count" id="totalReviewed">累计 0 次复习</span>
+        </div>
+
+        <div class="stats-grid">
+          <div class="chart-block">
+            <div class="chart-head"><h3>复习日历</h3><span class="chart-sub">最近 13 周</span></div>
+            <div class="heatmap-wrap"><div class="heatmap" id="heatmap"></div></div>
+            <div class="heat-legend"><span>少</span><i class="heat-cell" data-l="1"></i><i class="heat-cell" data-l="2"></i><i class="heat-cell" data-l="3"></i><i class="heat-cell" data-l="4"></i><i class="heat-cell" data-l="5"></i><span>多</span></div>
+          </div>
+          <div class="chart-block">
+            <div class="chart-head"><h3>掌握度分布</h3><span class="chart-sub">按 FSRS 稳定度</span></div>
+            <div class="bars" id="masteryChart"></div>
+          </div>
+          <div class="chart-block">
+            <div class="chart-head"><h3>学习曲线</h3><span class="chart-sub">14 天正确率</span></div>
+            <div class="chart-body" id="curveChart"></div>
+          </div>
+          <div class="chart-block">
+            <div class="chart-head"><h3>错题收敛</h3><span class="chart-sub">错题本总量</span></div>
+            <div class="chart-body" id="wrongChart"></div>
+          </div>
+        </div>
+
+        <div class="meta-line">
+          <span id="nextDuePreview">还没有复习计划</span>
+          <span class="spacer"></span>
+          <button class="btn tiny ghost" id="exportBtn" type="button">导出本地备份</button>
+          <button class="btn tiny ghost" id="importBackupBtn" type="button">从备份恢复</button>
+          <input id="backupInput" type="file" accept=".json,application/json" hidden />
+          <button class="btn tiny ghost" id="analyticsBtn" type="button">上报设置</button>
+        </div>
+        <div class="import-errors" id="backupMsg" role="status" aria-live="polite"></div>
+        <p class="hint-line">备份是一个本地 JSON 文件：含自建词库、复习记录、错题、屏蔽词和设置；不上传，请自行保存。</p>
+
+        <div class="analytics-panel" id="analyticsPanel" hidden>
+          <div class="help-box">
+            <b>本地埋点</b> 关键事件只存在本机（IndexedDB），默认不上传。填写端点并开启后，会把未发送的事件 POST 过去，作为将来接后端的预留。
+            <div class="form-grid">
+              <label class="form-field"><span>上报端点（留空即关闭）</span><input id="endpointInput" type="url" placeholder="https://example.com/api/events" /></label>
+              <div class="report-row">
+                <label class="switch"><input id="reportToggle" type="checkbox" /><span>启用上报</span></label>
+                <button class="btn tiny" id="flushBtn" type="button">立即发送</button>
+                <span class="hint" id="reportState">已关闭</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="wrong-sheet" id="wrongCard">
+        <div class="view-head">
+          <div>
+            <h2>需要再练的词 <span class="head-count" id="wrongCount">0 词</span></h2>
+          </div>
+          <div class="head-tools">
+            <button class="btn tiny" id="retryAllWrong" type="button">全部重练</button>
+            <button class="btn tiny ghost" id="clearWrong" type="button">清空</button>
+          </div>
+        </div>
+        <div class="wrong-list" id="wrongList"></div>
+      </section>
+    </section>
+  </main>
+
+<!-- 分类筛选 / 练习设置：弹窗化，避免把选词页拉长 -->
+<div class="modal-overlay" id="filterModal" hidden>
+  <div class="modal filter-modal" role="dialog" aria-modal="true" aria-labelledby="filterModalTitle">
+    <div class="modal-head">
+      <h3 id="filterModalTitle">分类筛选</h3>
+      <button class="modal-close" id="closeFilterModal" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="filter-modal-body">
+        <section class="affix-picker" aria-label="按分类选词">
+          <div class="affix-picker-head">
+            <label class="affix-search">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+              <input id="affixSearch" type="search" placeholder="搜索词缀或词根" autocomplete="off" />
+            </label>
+          </div>
+
+          <details class="affix-group" id="prefixGroup" open>
+            <summary>
+              <span class="affix-group-name">前缀</span>
+              <span class="affix-group-meta" id="prefixGroupMeta">—</span>
+            </summary>
+            <div class="chip-row">
+              <div class="chip-wrap chips-pre" id="prefixChips"></div>
+              <button type="button" class="chip expand" data-expand="prefix" hidden>展开</button>
+            </div>
+          </details>
+
+          <details class="affix-group" id="suffixGroup" open>
+            <summary>
+              <span class="affix-group-name">后缀</span>
+              <span class="affix-group-meta" id="suffixGroupMeta">—</span>
+            </summary>
+            <div class="chip-row">
+              <div class="chip-wrap chips-suf" id="suffixChips"></div>
+              <button type="button" class="chip expand" data-expand="suffix" hidden>展开</button>
+            </div>
+          </details>
+
+          <details class="affix-group" id="rootGroup" open>
+            <summary>
+              <span class="affix-group-name">词根</span>
+              <span class="affix-group-meta" id="rootGroupMeta">—</span>
+            </summary>
+            <div class="chip-row">
+              <div class="chip-wrap chips-root" id="rootChips"></div>
+              <button type="button" class="chip expand" data-expand="root" hidden>展开</button>
+            </div>
+          </details>
+
+          <div class="affix-selected" id="affixSelected" hidden></div>
+        </section>
+        <details class="more-filters" id="moreFilters">
+          <summary>更多条件 <span class="hint" id="moreFilterCount"></span></summary>
+          <div class="more-grid">
+            <label class="field">
+              <span>关键词</span>
+              <input id="pickSearchInput" type="search" placeholder="单词或中文释义" autocomplete="off" />
+            </label>
+            <label class="field">
+              <span>词性</span>
+              <select id="pickPosSelect" aria-label="词性"><option value="">全部词性</option></select>
+            </label>
+            <label class="field">
+              <span>首字母</span>
+              <select id="pickLetterSelect" aria-label="首字母"><option value="">全部字母</option></select>
+            </label>
+            <div class="more-actions">
+              <button class="btn tiny ghost" id="pickClearFilters" type="button">清空条件</button>
+            </div>
+          </div>
+        </details>
+        <div class="paste-entry">
+          <button class="btn tiny" id="pasteResumeBtn" type="button" hidden>继续练上次粘贴的词</button>
+        </div>
+    </div>
+    <div class="form-actions">
+      <button class="btn ghost" id="filterModalCancel" type="button">取消</button>
+      <button class="btn primary" id="filterModalApply" type="button">应用筛选</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="settingsModal" hidden>
+  <div class="modal settings-modal" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-head">
+      <h3 id="settingsModalTitle">练习设置</h3>
+      <button class="modal-close" id="closeSettingsModal" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="settings-grid">
+            <div class="setup-field">
+              <span class="field-label">猜义方式</span>
+              <div class="seg" id="answerSeg" role="group" aria-label="猜义方式">
+                <button type="button" data-answer="choice" class="active">四选一</button>
+                <button type="button" data-answer="input">自己输入</button>
+              </div>
+            </div>
+            <label class="field">
+              <span>题量（全库模式）</span>
+              <select id="countSelect" aria-label="题量">
+                <option value="10">10 题</option>
+                <option value="20">20 题</option>
+                <option value="all">全部</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>每日新词上限</span>
+              <input type="number" id="dailyNewInput" min="0" max="15" step="1" inputmode="numeric" aria-label="每日新词上限" />
+            </label>
+            <label class="switch setup-switch"><input id="shuffleToggle" type="checkbox" checked /><span>打乱顺序</span></label>
+            <label class="switch setup-switch"><input id="includeSpellToggle" type="checkbox" checked /><span>练习含拼写</span></label>
+            <p class="hint" id="includeSpellHint">关闭后跳过拼写阶段；听音拼写依赖拼写，关闭时自动回落英译中</p>
+            <label class="switch setup-switch"><input id="showExamplesToggle" type="checkbox" /><span>显示情景例句</span></label>
+            <p class="hint" id="showExamplesHint">开启后有句才显示，无句不占位；例句数据可后接</p>
+            <label class="switch setup-switch"><input id="hapticToggle" type="checkbox" checked /><span>答对答错时震动</span></label>
+            <p class="hint" id="hapticHint">部分机型尤其 iPhone 网页可能无感</p>
+            <div class="setup-field audio-cache-field">
+              <span class="field-label">音频缓存</span>
+              <div class="audio-cache-row">
+                <span class="hint" id="audioCacheStat">统计中…</span>
+                <button class="btn tiny ghost" id="clearAudioCacheBtn" type="button">清理音频缓存</button>
+              </div>
+            </div>
+            <div class="setup-field audio-cache-field">
+              <span class="field-label">屏蔽词</span>
+              <div class="audio-cache-row">
+                <span class="hint" id="blockedStat">还未屏蔽任何词</span>
+                <button class="btn tiny ghost" id="unblockBtn" type="button" disabled>撤销最近一个</button>
+              </div>
+              <div id="blockedList" class="blocked-list"></div>
+              <p class="hint">词库页点「不需要」的词会进这里，点「恢复」即可重新出现。可导出这份清单交给作者删词。</p>
+              <button class="btn tiny ghost" id="exportMarksBtn" type="button">导出「不需要」清单</button>
+            </div>
+            <div class="setup-field ext-packs-field">
+              <span class="field-label">扩展词包</span>
+              <div id="extPackList" class="ext-pack-list"><p class="hint">加载中…</p></div>
+              <p class="hint">按需加载 ECDICT 分层词包，未加载不影响默认词库与离线练习；加载后与内置词合并，同名单词以内置为准。扩展词发音已随音频包提供，个别缺音频的词不出现听音卡，发音按钮改用设备自带语音。</p>
+            </div>
+    </div>
+    <div class="form-actions">
+      <button class="btn primary" id="settingsModalDone" type="button">完成</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="backupModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="backupModalTitle">
+    <div class="modal-head">
+      <h3 id="backupModalTitle">从备份恢复</h3>
+      <button class="modal-close" id="closeBackupModal" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-note" id="backupPreview"></div>
+    <div class="form-actions">
+      <button class="btn ghost" id="backupCancel" type="button">取消</button>
+      <button class="btn primary" id="backupConfirm" type="button">合并恢复并重载</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="onboardingModal" hidden>
+  <div class="modal onboard-modal" role="dialog" aria-modal="true" aria-labelledby="onboardTitle">
+    <div class="modal-head">
+      <h3 id="onboardTitle">第一次用？三步就能开始</h3>
+    </div>
+    <div class="onboard-body">
+      <p class="onboard-lead">这不是词典，而是「选词 → 拆解 / 猜义 → 验证 → 拼写」的练习。词来自本机词库，不上传。</p>
+      <ol class="onboard-steps">
+        <li><b>选词</b>：按前缀 / 后缀 / 词根筛选，或直接用全库；上方会显示命中多少词。</li>
+        <li><b>练习</b>：每轮按四阶段走，先看词缀，再猜义，验证后拼写。</li>
+        <li><b>复习</b>：练过的词按记忆曲线回来复习；进度页可导出本地备份。</li>
+      </ol>
+      <p class="hint-line">数据只存这台设备；清除站点数据会丢失，重要进度请导出备份。</p>
+    </div>
+    <div class="form-actions">
+      <button class="btn ghost" id="onboardSkip" type="button">跳过</button>
+      <button class="btn primary" id="onboardStart" type="button">用 10 个新词试一轮</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="privacyModal" hidden>
+  <div class="modal privacy-modal" role="dialog" aria-modal="true" aria-labelledby="privacyTitle">
+    <div class="modal-head">
+      <h3 id="privacyTitle">数据与隐私</h3>
+      <button class="modal-close" id="closePrivacyModal" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="privacy-body">
+      <p><b>存什么：</b>复习进度（SRS）、错题本、每日统计、自建词、屏蔽词、设置，以及本机埋点事件。</p>
+      <p><b>存哪里：</b>只在这台设备的浏览器里（IndexedDB / localStorage）。没启用 IndexedDB 时会临时存 localStorage。</p>
+      <p><b>是否上传：</b>默认不上传。只有你在「上报设置」里填写端点并打开开关，事件才会 POST 到该地址。</p>
+      <p><b>怎么删：</b>下方「清除本机全部数据」，或在浏览器设置里清除本站点数据；清除后进度不可恢复，内置词库仍在。</p>
+      <p><b>备份：</b>进度页「导出本地备份」生成一个 JSON 文件，换设备时用「从备份恢复」。</p>
+      <p><b>埋点：</b>只记录打开、开局、导入等关键事件，最多保留 <span id="privacyMaxEvents">1200</span> 条；匿名，无账号或设备标识。</p>
+      <p class="hint-line" id="privacyStorage">离线缓存版本：读取中…</p>
+    </div>
+    <div class="form-actions">
+      <button class="btn ghost" id="clearDataBtn" type="button">清除本机全部数据</button>
+      <button class="btn primary" id="privacyDone" type="button">知道了</button>
+    </div>
+  </div>
+</div>
+
+
+  <footer class="footer">
+    <span>数据只存这台设备，清除站点数据会丢失；进度页可导出本地备份。</span>
+    <span id="offlineNote"></span>
+    <button class="footer-link" id="privacyOpenBtn" type="button">数据与隐私</button>
+    <span class="app-version" id="appVersion"></span>
+  </footer>
+</div>
+
+<nav class="tabbar" aria-label="移动端导航">
+  <button type="button" class="tab-item active" data-view="practice">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M4 12h10M4 17h7"></path><path d="M18 16l2 2 3-4"></path></svg>
+    <span>练词</span>
+  </button>
+  <button type="button" class="tab-item" data-view="library">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v18H6.5A2.5 2.5 0 0 0 4 23.5z"></path><path d="M4 5.5v16M8 7h8M8 11h6"></path></svg>
+    <span>词库</span>
+  </button>
+  <button type="button" class="tab-item" data-view="data">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"></path></svg>
+    <span>进度</span>
+  </button>
+</nav>
+
+<div class="modal-overlay" id="wordModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-head">
+      <h3 id="modalTitle">新增词条</h3>
+      <button class="modal-close" id="closeModal" type="button" aria-label="关闭">×</button>
+    </div>
+    <form id="wordForm">
+      <div class="form-grid">
+        <label class="form-field"><span>单词 *</span><input id="fWord" required placeholder="例如 unhappy" autocomplete="off" /></label>
+        <label class="form-field"><span>词性</span><input id="fPos" placeholder="n / v / adj，多个用英文逗号" /></label>
+        <label class="form-field"><span>中文释义 *</span><input id="fMeanings" required placeholder="多个义项用中文分号；分隔，例如 不快乐的；不幸的" /></label>
+        <label class="form-field"><span>前缀</span><input id="fPrefixes" placeholder="例如 un-, re-" /></label>
+        <label class="form-field"><span>后缀</span><input id="fSuffixes" placeholder="例如 -able, -ment" /></label>
+      </div>
+      <p class="modal-note">自建词条会覆盖同名单词的内置词条；备份导出与恢复在「进度」页完成。</p>
+      <div class="form-actions">
+        <button class="btn ghost" id="cancelModal" type="button">取消</button>
+        <button class="btn primary" type="submit">保存</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+
+<div class="modal-overlay" id="importModal" hidden>
+  <div class="modal import-modal" role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
+    <div class="modal-head">
+      <h3 id="importModalTitle">导入词表</h3>
+      <button class="modal-close" id="closeImportModal" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="import-body">
+      <div class="ai-brief">
+        <div class="ai-brief-head">
+          <b>用 AI 生成</b>
+          <button class="btn tiny" id="copyBriefBtn" type="button">复制提示词</button>
+        </div>
+        <textarea id="aiBrief" rows="6" readonly spellcheck="false">请把下面这组单词整理成可直接导入的 CSV 词表，只输出 CSV 本身，不要 Markdown 代码块、不要解释。
+
+表头：word,meaning,pos,prefixes,suffixes
+规则：
+1. word：小写英文单词，必填
+2. meaning：中文释义，必填；多个义项用中文分号「；」分隔
+3. pos：词性，用 n / v / adj / adv / prep 等，多个用英文逗号分隔
+4. prefixes / suffixes：词缀，写成 un- / -able 这种带横线的形式；没有就留空
+5. 每行一个词，重复的只保留一条
+
+单词：
+（把你的单词贴在这里）</textarea>
+      </div>
+
+      <div class="dropzone" id="dropZone">
+        <div class="dz-icon" aria-hidden="true">⇩</div>
+        <div class="dz-title">拖入或点选 CSV / TXT / JSON</div>
+        <div class="dz-sub">TXT 支持「单词,释义」或纯单词；纯词表只读内置释义</div>
+        <input id="fileInput" type="file" accept=".csv,.txt,.tsv,.json,text/csv,text/plain,application/json" class="visually-hidden" aria-label="选择要导入的词表文件" />
+        <button class="btn tiny" id="filePickBtn" type="button">选择文件</button>
+      </div>
+
+      <button class="btn" id="pasteFromPanelBtn" type="button">粘贴词表临时练习</button>
+
+      <details class="import-more">
+        <summary>模板 · 示例 · 清空</summary>
+        <div class="import-actions">
+          <button class="btn tiny" id="csvTemplateBtn" type="button">CSV 模板</button>
+          <button class="btn tiny" id="jsonExampleBtn" type="button">JSON 示例</button>
+          <button class="btn tiny" id="loadSampleBtn" type="button">载入示例词表</button>
+          <button class="btn tiny ghost" id="clearUserBtn" type="button">清空我的词库</button>
+        </div>
+      </details>
+
+      <details class="format-help">
+        <summary>教程</summary>
+        <div class="help-grid">
+          <div class="help-box">
+            <b>手机</b>
+            点「复制提示词」→ 发给 AI 生成 CSV → 回到这里点选文件导入。也可点「粘贴词表临时练习」直接练，不写入自建词库。
+          </div>
+          <div class="help-box">
+            <b>电脑</b>
+            把文件拖进上方虚线框；或下载模板/示例改好再导入。JSON 可为数组或 <code>{"words":[...]}</code>。
+          </div>
+          <div class="help-box">
+            <b>CSV 列</b>
+            表头 <code>word,meaning,pos,prefixes,suffixes</code>。<code>word</code>/<code>meaning</code> 必填；义项用 <code>；</code>，词缀写 <code>un-</code>/<code>-able</code>。
+          </div>
+          <div class="help-box">
+            <b>注意</b>
+            UTF-8；重复词跳过；有离线音频的词会播发音，没有则静音文字练习。
+          </div>
+        </div>
+      </details>
+
+      <div id="importResult"></div>
+      <div class="import-errors" id="importErrors"></div>
+    </div>
+    <div class="form-actions">
+      <button class="btn primary" id="importModalDone" type="button">完成</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-overlay" id="pasteModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="pasteModalTitle">
+    <div class="modal-head">
+      <h3 id="pasteModalTitle">粘贴一批单词</h3>
+      <button class="modal-close" id="closePasteModal" type="button" aria-label="关闭">×</button>
+    </div>
+    <p class="modal-note">每行一个单词，或直接粘贴一段英文（会按词切分）。释义自动取内置词库，不新增自建词条。</p>
+    <label class="paste-field">
+      <textarea id="pasteInput" rows="8" placeholder="例如：
+unlikely
+precaution
+The committee discussed the proposal yesterday." spellcheck="false"></textarea>
+    </label>
+    <div class="paste-preview" id="pastePreview"></div>
+    <div class="form-actions">
+      <button class="btn ghost" id="pasteCancel" type="button">取消</button>
+      <button class="btn primary" id="pasteStart" type="button" disabled>开始练习（0 词）</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="./words-core.js" onerror="document.getElementById('bootFallback').hidden=false"></script>
+<script src="./words.js" onerror="document.getElementById('bootFallback').hidden=false"></script>
+<script src="./roots-data.js" onerror="document.getElementById('bootFallback').hidden=false"></script>
+<script src="./app.js?v=2026.12.03.7" onerror="document.getElementById('bootFallback').hidden=false"></script>
+<script src="/wd/bridge.js"></script>
+<script src="./scene.js?v=2026.12.03.7"></script>
+</body>
+</html>

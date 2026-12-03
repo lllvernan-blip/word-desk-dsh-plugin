@@ -1,0 +1,69 @@
+# 第三方来源与许可
+
+本插件随附的词库、音频和构建流程中使用了以下第三方成果。逐项列明来源、许可证和用途；凡不属于本插件自有的部分，版权归原作者。
+
+`assets/wd/` 是从 Word Desk 网页版原样带入的静态站点，词库与音频的第三方来源与原作者一致，下列路径已按本仓库结构调整。
+
+## 一、随插件分发的第三方数据
+
+### ECDICT
+
+- 项目：ECDICT — Free English to Chinese Dictionary Database
+- 地址：https://github.com/skywind3000/ECDICT
+- 许可证：MIT License，Copyright (c) 2025 Linwei（已核对仓库 LICENSE 原文）
+- 本项目用到的部分：
+  - `assets/wd/words-core.js` — 内置核心词库，取自 ECDICT 快照 `d1ecbdf9ee2b920afb6f430ca6b6bb9f`（770,611 行），选词口径为 frq/bnc 最小非零排名
+  - `assets/wd/content/words-extra.json` — 按 ECDICT 的 `tag` 字段切分的扩展词库（cet46 = `cet4+cet6`、kaoyan = `ky`、gre = `gre`、abroad = `ielts+toefl`、tem8 = `ielts+ky+toefl`、phd = `gre+ielts+ky+toefl`）
+  - 单词的中文释义、音标、词性、BNC/当代语料库词频、考试标签，均来自 ECDICT
+
+ECDICT 的 MIT 许可证要求保留版权声明和许可声明。完整 MIT 文本、版权行与来源见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
+
+## 二、随插件分发的音频
+
+`assets/wd/audio-neural/` 下为单词发音音频，共 3,400 个 mp3 文件（约 14 MB），由 piper-tts 1.8.0 与 `en_US-ljspeech-high` 声库在构建期离线生成。索引见同目录的 `index.json`；本次全量生成无失败条目。
+
+### 合成引擎：piper-tts
+
+- 项目：piper-tts 1.8.0（Piper TTS 的 Python 包）
+- 地址：https://github.com/OHF-Voice/piper1-gpl
+- 许可证：**GPL-3.0-or-later**
+- 使用方式：**仅在本机作为构建工具运行，不随插件分发，也不作为插件的运行时依赖。** 插件只包含它输出的音频文件，不包含引擎代码。
+
+### 声库：en_US-ljspeech-high
+
+- 来源：https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/ljspeech/high
+- MODEL_CARD 标注：en_US、单说话人、high 音质、22,050 Hz；Dataset License 为 **public domain**
+- 处理：22,050 Hz 单声道 → 24,000 Hz 单声道、48 kbps CBR MP3（LAME）；并按原 Edge 词音的 voiced RMS（约 0.108）做响度对齐。
+
+### 声库训练数据：LJ Speech Dataset
+
+- 地址：https://keithito.com/LJ-Speech-Dataset/
+- 许可证：**Public Domain**（依据 piper-voices 的 `MODEL_CARD`）
+- 说明：LJSpeech 的公共领域状态指的是训练数据集本身；声库模型文件的许可由发布方（piper-voices）决定，不因训练数据是公共领域而自动变为公共领域。完整来源与说明见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
+
+## 三、不属于第三方、由本项目自行生成的部分
+
+以下数据由本项目自己的处理管线生成，不引用外部词库的许可义务，但其中词条仍源自 ECDICT（见第一节）：
+
+- `assets/wd/content/roots.json`、`assets/wd/roots-data.js` — 词根释义与切分结果，来源为 `roots_curated.json` + `words_segmented.json` + `rules.json`
+- `assets/wd/content/examples.json` — 例句
+- `assets/wd/content/sensitive.json` — 屏蔽词表
+- `assets/wd/icons/*.png` — 应用图标
+- `assets/wd/app.js`、`assets/wd/styles.css`、`assets/wd/index.html`、`assets/wd/scene.js`、`assets/wd/scene.css`、`assets/wd/sw.js`、`assets/wd/words.js` — 应用代码与样式
+- `lib/`、`cordis.patch.yml` — 本插件的 DSH 桥接代码
+
+## 四、未使用的第三方代码
+
+插件前端无任何第三方 JavaScript 或 CSS 依赖，没有 CDN 引用，分发内容中不含 node_modules 或打包器运行时。
+
+## 五、构建期工具（不随插件分发）
+
+音频生成使用以下工具，仅在本机运行，不随插件分发，也不作为插件运行时依赖：
+
+- `piper-tts 1.8.0` — 语音合成（GPL-3.0-or-later）
+- `lameenc 1.8.1` — MP3 编码（LGPL-3.0）
+- macOS `afconvert`、Python `audioop` — 参考音频解码与重采样
+
+---
+
+如需联系或认为此处标注有遗漏、错误，请提 issue。
