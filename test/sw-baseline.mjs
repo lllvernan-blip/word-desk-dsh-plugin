@@ -237,6 +237,28 @@ if (process.argv.includes('--serve')) {
     assert.equal(sent, undefined, 'the model must not be called without a user turn')
   })
 
+  test('a stream that ends without a finish reason fails cleanly', async () => {
+    let route, rpc
+    apply({
+      effect: (fn) => fn(),
+      webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
+      connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      llm: {
+        async *stream() {
+          yield { type: 'text-delta', index: 0, text: 'partial' }
+          yield { type: 'finish', reason: undefined }
+        },
+      },
+    }, {})
+    const res = {}
+    route.handler({ url: '/wd/bridge.js', method: 'GET' }, { writeHead(status, headers) { Object.assign(res, { status, headers }) }, end(body) { res.body = body } })
+    const token = bridgeToken(res.body)
+    const answer = await rpc('complete', { token, origin: ORIGIN, prompt: 'hello' })
+    assert.equal(answer.ok, false)
+    assert.equal(answer.error.code, 'word-desk/llm-failed')
+    assert.equal(typeof answer.error.details.nextToken, 'string', 'the page must still get its next token')
+  })
+
   test('activation removes only older Word Desk shell caches', async () => {
     const { handlers, state } = createWorker()
     let done
