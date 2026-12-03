@@ -120,10 +120,6 @@ button.scene-word:hover span {
   color: var(--muted);
 }
 
-.scene-card .scene-words {
-  margin-top: 4px;
-}
-
 .scene-card .scene-word {
   padding: 2px 8px;
   background: var(--sheet-2);
@@ -169,7 +165,9 @@ button.scene-word:hover span {
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
-  min-height: 0;
+  /* 展开讲解 / 换说法 / 提示时不被压成只剩内边距：至少留两三条气泡的高度，
+     面板放不下的部分交给 .scene-layer-body 滚动 */
+  min-height: 96px;
   gap: 10px;
   margin-top: 16px;
   padding: 4px 2px;
@@ -638,23 +636,12 @@ button.scene-word:hover span {
   font-size: 12.5px;
 }
 
-/* ---- 场景卡片头部 / 推荐标记 ---- */
+/* ---- 场景卡片头部 ---- */
 .scene-card-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-}
-
-.scene-badge {
-  flex: none;
-  padding: 1px 7px;
-  border: 1px solid var(--brand-line);
-  border-radius: 999px;
-  background: var(--brand-soft);
-  color: var(--brand);
-  font-size: 11px;
-  font-weight: 600;
 }
 
 .scene-word[aria-expanded="true"] {
@@ -1111,6 +1098,7 @@ body.is-session .scene-library-holder {
 .scene-layer-body .scene-panel {
   display: flex;
   flex-direction: column;
+  /* 保持可压缩：面板仍贴合对话层，展开块超出时由 .scene-layer-body 滚动 */
   flex: 1;
   min-height: 0;
   margin-top: 0;

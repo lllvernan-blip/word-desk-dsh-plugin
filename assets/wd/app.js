@@ -1372,14 +1372,15 @@ async function flushKV() {
     try {
       window.dispatchEvent(new CustomEvent('worddesk:storage-ok', { detail: { keys } }));
     } catch (e) { /* ignore */ }
-    return true;
+    // KV 写成功后顺手把上次没写进去的 SRS 记录补写一遍
+    // （这行原本在函数末尾、try/catch 之后，永远走不到）
+    return flushPendingSrs();
   } catch (e) {
     // 没写进去的键退回待写队列，下次保存或切后台时再试，不能当成功丢掉
     keys.forEach((k) => { if (!(k in pendingKV)) pendingKV[k] = batch[k]; });
     toastSaveFail(keys, e);
     return false;
   }
-  return flushPendingSrs();
 }
 /* 把上次没写进去的 SRS 记录补写一遍；仍失败的留在队列里等下一次 */
 async function flushPendingSrs() {
@@ -1575,7 +1576,8 @@ function todaySnapshot() {
   const now = Date.now();
   const words = library();
   const libIndex = words.index || (words.index = new Map(words.map((w) => [w.lower, w])));
-  const dueList = Object.values(srsMap).filter((r) => r && r.due <= now && r.state !== 'new' && libIndex.has(r.word));
+  // 口径与 buildQueue('review') 一致：旧记录迁移出的 state 'new' 只要到期就算待复习，否则角标比实际队列少
+  const dueList = Object.values(srsMap).filter((r) => r && r.due <= now && libIndex.has(r.word));
   const learnedToday = Object.values(srsMap).filter((r) => r && r.firstReview && !r.fromDrill && libIndex.has(r.word) && dateKey(new Date(r.firstReview)) === dateKey()).length;
   const newLeft = Math.max(0, settings.dailyNew - learnedToday);
   const unlearned = words.filter((w) => !srsMap[w.lower]).length;
@@ -1841,7 +1843,7 @@ function wordRootId(w) {
   if (!rootData || !rootData.words) return '';
   const key = w.lower || String(w.word || '').toLowerCase();
   const row = rootData.words[key];
-  if (!row || !row.segmentable || Number(row.confidence || 0) < 0.75) return '';
+  if (!row || !row.segmentable || Number(row.confidence || 0) < ROOT_CONF_MIN) return '';
   return row.rootId || '';
 }
 
@@ -2761,7 +2763,7 @@ function countTodayNew() {
   return Object.values(srsMap).filter((r) => r && r.firstReview && !r.fromDrill && libIndex.has(r.word) && dateKey(new Date(r.firstReview)) === dateKey()).length;
 }
 
-function buildQueue(source, count, doShuffle, drillRoot) {
+function buildQueue(source, count, doShuffle, drillRoot, reviewWords) {
   let words = [];
   if (source === 'review') {
     const now = Date.now();
@@ -2788,13 +2790,16 @@ function buildQueue(source, count, doShuffle, drillRoot) {
   } else if (source === 'drill') {
     const r = rootData && rootData.roots ? rootData.roots[drillRoot] : null;
     words = (r ? r.family : []).map((l) => findWord(l)).filter(Boolean);
+  } else if (source === 'sceneReview') {
+    // 场景复习「再来一轮」：沿用这批复习词本身（可能含词库外的词），不落到错题本兜底
+    words = Array.isArray(reviewWords) ? reviewWords.filter(Boolean) : [];
   } else {
     words = wrongBook
       .filter((x) => !isHiddenWord(x.word))
       .map((x) => findWord(x.word.toLowerCase()) || makeWord(x, 'user'))
       .filter(Boolean);
   }
-  if (doShuffle && source !== 'review') words = shuffle(words);
+  if (doShuffle && source !== 'review' && source !== 'sceneReview') words = shuffle(words);
   if (source === 'drill') return words.slice(0, ROOT_DRILL_MAX);
   const cap = count === 'all' ? words.length : Math.min(words.length, Number(count) || 10);
   return words.slice(0, cap);
@@ -3190,7 +3195,7 @@ function resultHTML(card) {
           ? verdictHTML('skip', '≈', `意思对了，拼写差一点：你写的是 <strong>${esc(card.recallTyped || '')}</strong>，正确拼写 <strong>${esc(w.word)}</strong>。这次算难，拼写错误单独计数。`)
           : card.recallGrade === 'synonym'
             ? verdictHTML('good', '✓', `同义也算对：<strong>${esc(card.recallTyped || '')}</strong> 同样表示这个释义。这题的标准答案是 <strong>${esc(w.word)}</strong>，记不错。`)
-            : verdictHTML('good', '✓', `${card.dir === 'listen' ? '听写正确' : (card.steps.includes('recall') ? '拼写正确' : '答对了')}，本题记为 <strong>${card.rating === 2 ? '困难（答得太快，按困难记）' : card.rating === 4 ? '简单' : '不错'}</strong>。`)
+            : verdictHTML('good', '✓', `${card.dir === 'listen' ? '听写正确' : (card.steps.includes('recall') ? '拼写正确' : '答对了')}，本题记为 <strong>${card.rating === 2 ? (card.guessGrade === 'close' ? '困难（拼写差一点，按困难记）' : '困难（答得太快，按困难记）') : card.rating === 4 ? '简单' : '不错'}</strong>。`)
         : verdictHTML('bad', '×', `这次没${card.dir === 'listen' ? '听对' : (card.steps.includes('recall') ? '拼对' : '答对')}。正确答案是 <strong>${esc(w.word)}</strong>，已自动加入错题本。`)}
       <div class="reveal-box">
         <div class="word-display small">${wordDisplayHTML(w)}</div>
@@ -3232,6 +3237,8 @@ function sessionFilterTags() {
     return `<span class="sf-tag root">词根 ${esc(r.form)} · ${esc(r.zh)}</span><span class="sf-sep">｜</span><span class="sf-plain">同族词成组</span>`;
   }
   if (session.source === 'wrong') return '<span class="sf-plain">错题重练</span>';
+  if (session.source === 'sceneReview') return '<span class="sf-plain">场景复习</span>';
+  if (session.source === 'list') return '<span class="sf-plain">粘贴词表</span>';
   return '<span class="sf-plain">单题重练</span>';
 }
 
@@ -3653,9 +3660,9 @@ function gradeEnglish(word, input) {
 function startSession(source, countOverride, opts) {
   const o = opts || {};
   const count = countOverride || (source === 'review' || source === 'filter' || source === 'drill' ? 'all' : settings.count);
-  const words = buildQueue(source, count, settings.shuffle, o.drillRoot);
+  const words = buildQueue(source, count, settings.shuffle, o.drillRoot, o.reviewWords);
   if (!words.length) {
-    toast(source === 'review' ? '今天没有到期词，也没有可学的新词了' : source === 'wrong' ? '错题本还是空的' : source === 'drill' ? '这个词根暂时没有可用词，换一个词根或去全库' : '当前筛选没有匹配的词');
+    toast(source === 'review' ? '今天没有到期词，也没有可学的新词了' : source === 'wrong' ? '错题本还是空的' : source === 'drill' ? '这个词根暂时没有可用词，换一个词根或去全库' : source === 'sceneReview' ? '这批复习词已经练完了' : source === 'list' ? '粘贴的词表是空的' : '当前筛选没有匹配的词');
     return;
   }
   const replacing = !!session;
@@ -3668,6 +3675,7 @@ function startSession(source, countOverride, opts) {
   session = {
     source,
     drillRoot: o.drillRoot || '',
+    reviewWords: Array.isArray(o.reviewWords) ? o.reviewWords : null,
     countMode: count,
     direction: listenable ? 'listen' : (settings.direction === 'listen' ? 'en2zh' : settings.direction),
     filtersSnapshot: snapshotFilters(),
@@ -4011,9 +4019,10 @@ function restartSession() {
   const src = session.source;
   const count = session.countMode;
   const drillRoot = session.drillRoot;
+  const reviewWords = session.reviewWords;
   stopSpeaking();
   session = null;
-  startSession(src, count, { drillRoot });
+  startSession(src, count, { drillRoot, reviewWords });
 }
 
 function closeSession() {
@@ -5673,6 +5682,7 @@ function startReviewSet(words) {
   lastAudioKey = '';
   session = {
     source: 'sceneReview',
+    reviewWords: list,
     countMode: 'all',
     direction: settings.direction,
     filtersSnapshot: snapshotFilters(),

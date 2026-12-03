@@ -35,7 +35,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
       .then((keys) => Promise.all(keys
-        .filter((k) => k.startsWith('wtp-shell-') && k !== CACHE) // 只清旧壳，音频缓存按 index.v 由页面管
+        .filter((k) => k.startsWith('wtp-shell-') && k !== CACHE) // 只清旧壳：其它插件的缓存与旧版页面留下的 wtp-audio-* 一律不动
         .map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
@@ -53,39 +53,6 @@ self.addEventListener('fetch', (event) => {
 
   const isDocument = req.mode === 'navigate' || (req.headers.get('accept') || '').includes('text/html');
   const isContent = url.pathname.includes('/content/');
-  const isAudio = url.pathname.includes('/audio/');
-
-  if (isAudio) {
-    // 发音包按字节区间读取，Range 请求得到的是 206，Cache API 存不了，直接放行交给浏览器。
-    // index.json 走网络优先：音频包重建后偏移会变，旧索引配新分片会解码失败。
-    if (req.headers.get('range')) return;
-    const isAudioIndex = /\/audio\/index\.json$/.test(url.pathname);
-    if (isAudioIndex) {
-      event.respondWith(
-        fetch(req, { cache: 'no-cache' })
-          .then((res) => {
-            if (res && res.ok) {
-              const copy = res.clone();
-              caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
-              return res;
-            }
-            return caches.match(req).then((hit) => hit || res);
-          })
-          .catch(() => caches.match(req).then((hit) => hit || Response.error()))
-      );
-      return;
-    }
-    event.respondWith(
-      caches.match(req).then((hit) => hit || fetch(req, { cache: 'no-cache' }).then((res) => {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
-        }
-        return res;
-      }))
-    );
-    return;
-  }
 
   // 敏感词表：命中缓存先返回，后台再更新。
   // 理由：这张表卡在首屏渲染之前（app 里 await），走网络优先等于让每次启动多等一个往返；
@@ -130,7 +97,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 静态资源：缓存优先，后台更新
+  // 静态资源（含 audio-neural/ 下的发音 mp3 与索引）：缓存优先，后台更新
   event.respondWith(
     caches.match(req).then((hit) => {
       const network = fetch(req, { cache: 'no-cache' }).then((res) => {

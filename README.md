@@ -42,7 +42,7 @@ dsh plugin --profile web add github:lllvernan-blip/word-desk-dsh-plugin
 
 以下为 `git archive` 打包与解包的实测值（安装时需要先从 GitHub 下载，下载耗时取决于网络）：
 
-- 打包下载约 **13.9 MB**；解包后 **16.2 MB**、**3,430 个文件**。
+- 打包下载约 **13.8 MB**（gzip 压缩后；未压缩 tar 为 18.8 MB）；解包后 **16.2 MB**、**3,430 个文件**。
 - 其中 `assets/wd/` 占 3,420 个文件、16.1 MB，包括 3,400 个单词发音 MP3（合计 14.3 MB）。
 - 本机解包耗时不到 1 秒（两次实测 0.28 秒、0.37 秒；不含下载与 pnpm 解析依赖）。
 
@@ -50,6 +50,10 @@ dsh plugin --profile web add github:lllvernan-blip/word-desk-dsh-plugin
 
 - 安装后在插件列表确认该插件处于**已启用**状态。
 - 如界面提示需要重启或刷新，按提示操作。启用后会出现 Word Desk 的入口（右侧栏页签、顶栏入口，以及左侧栏的整页）。
+- 更新需要手动操作：GitHub 上的新提交不会自动同步，也没有更新提示。下面的说明只适用于**从 GitHub 安装且安装时没有钉 commit** 的情况；用本机目录 `link:` 安装的不适用，改完源目录后重启即可。
+  - 命令行 profile：执行 `dsh plugin --profile web update word-desk-dsh-plugin`（把 `web` 换成实际 profile）后重启。
+  - DSH Desktop：先在插件列表移除本插件，再按原地址重新添加后重启。
+  - 这两种方式在 GitHub 安装上是否一定能拉到最新 commit 尚未逐一实测；更新前可把安装地址钉到目标 commit（`#<commit-sha>`）再装，确保拿到的是预期版本。
 
 ## 首次使用：配置 provider / model
 

@@ -168,6 +168,30 @@ if (process.argv.includes('--serve')) {
     assert.equal((await host.rpc(askWith(answer.value.nextToken))).ok, true)
   })
 
+  test('message budget keeps the system prompt and the newest turns instead of dropping the latest question', async () => {
+    let route, rpc, sent
+    apply({
+      effect: (fn) => fn(),
+      webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
+      connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      llm: { async *stream(options) { sent = options.messages; yield { type: 'text-delta', index: 0, text: 'ok' } } },
+    }, {})
+    const res = {}
+    route.handler({ url: '/wd/bridge.js', method: 'GET' }, { writeHead(status, headers) { Object.assign(res, { status, headers }) }, end(body) { res.body = body } })
+    const token = bridgeToken(res.body)
+    // 40 x 1000 chars = 40000 > MAX_TOTAL_CHARS (24000): something must be dropped.
+    const messages = [{ role: 'system', text: 'S'.repeat(1000) }]
+    for (let i = 1; i <= 39; i += 1) messages.push({ role: i % 2 ? 'user' : 'assistant', text: ('m' + i + ' ').padEnd(1000, 'x') })
+    const answer = await rpc('complete', { token, origin: ORIGIN, messages })
+    assert.equal(answer.ok, true)
+    const texts = sent.map((m) => m.content[0].text)
+    assert.equal(sent[0].role, 'system')
+    assert.equal(sent.filter((m) => m.role === 'system').length, 1)
+    assert.ok(texts[texts.length - 1].startsWith('m39 '), 'the latest user turn must be sent')
+    assert.equal(sent[sent.length - 1].role, 'user')
+    assert.ok(texts.reduce((n, t) => n + t.length, 0) <= 24000, 'budget respected')
+  })
+
   test('activation removes only older Word Desk shell caches', async () => {
     const { handlers, state } = createWorker()
     let done

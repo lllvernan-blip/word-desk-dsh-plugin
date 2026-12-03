@@ -72,6 +72,7 @@ const state = {
   confirmOrganize: false,
   organizePreview: null,
   retryNotice: false,
+  retryNoticeKind: '',   // 'format' | 'network'：重试原因，提示文案据此区分
   readBlocked: false,
   storageFails: 0,
   storageError: '',
@@ -1059,7 +1060,10 @@ function flushNow() {
   const seq = ++cache.writeSeq;
   cache.dirty = true;
   try {
-    const pending = api.set(LIB_KEY, clone(cache.library));
+    // 和 persistLibrary 一样刷新 updatedAt，否则切后台时写出去的是上一次的时间戳
+    const data = clone(cache.library);
+    data.updatedAt = Date.now();
+    const pending = api.set(LIB_KEY, data);
     if (pending && typeof pending.then === 'function') {
       pending.then((ok) => {
         if (seq !== cache.writeSeq) return;
@@ -1332,9 +1336,12 @@ async function askStructured(messages, maxTokens) {
   if (!api) throw new Error('当前不在 DeepSeek Harness 面板里，模型不可用');
   let text = '';
   let lastError = null;
+  let retryReason = 'format';
   for (let attempt = 0; attempt < 2; attempt += 1) {
     if (attempt > 0) {
+      // 提示要说实话：网络抖动重试和「没按格式回答」重试是两回事
       state.retryNotice = true;
+      state.retryNoticeKind = retryReason;
       renderAll();
     }
     try {
@@ -1343,6 +1350,7 @@ async function askStructured(messages, maxTokens) {
     } catch (error) {
       lastError = error;
       if (attempt === 0 && isTransient(error && error.message)) {
+        retryReason = 'network';
         await new Promise((resolve) => setTimeout(resolve, 700));
         continue;
       }
@@ -1354,6 +1362,7 @@ async function askStructured(messages, maxTokens) {
       state.retryNotice = false;
       return { parsed, text };
     }
+    retryReason = 'format';
   }
   state.retryNotice = false;
   if (lastError) throw lastError;
@@ -1392,7 +1401,7 @@ function applyNewScenes(lib, owned, rawScenes, allowed, report) {
         opening: item.opening,
         createdAt: Date.now(),
         updatedAt: Date.now(),
-        lastAt: Date.now()
+        lastAt: 0
       });
       lib.scenes.push(scene);
       report.created += 1;
@@ -1440,7 +1449,7 @@ function applyMergePlan(lib, parsed, fresh) {
         opening: 'Let’s just chat. Tell me about your day!',
         createdAt: Date.now(),
         updatedAt: Date.now(),
-        lastAt: Date.now()
+        lastAt: 0
       });
       lib.scenes.push(other);
       report.created += 1;
@@ -1853,12 +1862,15 @@ async function requestReply(scene, chat) {
 function sendDraft() {
   const scene = activeScene();
   if (!scene) return;
+  // 提前返回时必须清掉「换说法后发送」标记，否则会错标到用户的下一条消息上
   if (state.busyKind) {
+    state.rephraseSending = false;
     showNotice('等这轮回复结束再发送');
     return;
   }
   const text = str(state.draft);
   if (!text) {
+    state.rephraseSending = false;
     showNotice('先写一句英文再发送');
     return;
   }
@@ -1911,7 +1923,11 @@ async function explainOne(wordText, opts) {
     return;
   }
   const entry = scene.words.find((w) => w.word.toLowerCase() === String(wordText || '').toLowerCase());
-  if (!entry) return;
+  if (!entry) {
+    // 「重新看这个词」时词可能已不在当前场景：给反馈，别让按钮像坏了
+    if (opts && opts.force) showNotice('这个词已不在当前场景里，没法重新讲解');
+    return;
+  }
   if (!opts || !opts.force) {
     if (state.explain && state.explain.word.toLowerCase() === entry.word.toLowerCase()) {
       state.explain = null;
@@ -2239,7 +2255,7 @@ function statusBox(text) {
 
 function retryLine() {
   return state.retryNotice
-    ? `<p class="scene-retry-note">模型这次没按格式回答，正在自动再试一次…</p>`
+    ? `<p class="scene-retry-note">${state.retryNoticeKind === 'network' ? '网络有点不稳，正在自动再试一次…' : '模型这次没按格式回答，正在自动再试一次…'}</p>`
     : '';
 }
 
@@ -2369,7 +2385,8 @@ function explainHTML() {
     rows.push(`<p><span class="scene-explain-tag">例句</span>${esc(str(d.example.en))}${str(d.example.zh) ? `<br><span class="scene-explain-zh">${esc(str(d.example.zh))}</span>` : ''}</p>`);
   }
   if (str(d.usage)) rows.push(`<p><span class="scene-explain-tag">场景</span>${esc(d.usage)}</p>`);
-  const body = rows.length ? rows.join('') : `<p class="scene-explain-raw">${esc(info.raw || '')}</p>`;
+  // info 上从来没有 raw 字段，旧兜底只会渲染出一个空盒子
+  const body = rows.length ? rows.join('') : '<p class="scene-explain-raw">模型这次返回的讲解没有可用内容。点「收起」后再点一次单词，可以重新生成。</p>';
   return `
     <div class="scene-explain" role="status" aria-live="polite">
       <div class="scene-explain-head">
@@ -2743,6 +2760,11 @@ async function mergeLegacyUpdate() {
 
 async function dismissLegacyUpdate() {
   if (!state.legacyUpdate || cache.readState !== 'ok') return;
+  // 和 mergeLegacyUpdate 一样：有回复在途时不动 cache.library，否则在途回复会写进被换掉的旧对象
+  if (state.busyKind) {
+    showNotice('等这轮回复结束再操作');
+    return;
+  }
   const next = clone(cache.library);
   next.migration.dismissed = {
     v1: state.legacyUpdate.sigs.v1 || null,
@@ -2884,6 +2906,7 @@ function bind(root) {
     if (isRephrase) {
       if (event.key === 'Escape') {
         event.preventDefault();
+        event.stopPropagation();
         closeRephrase();
         return;
       }
@@ -2894,12 +2917,16 @@ function bind(root) {
       return;
     }
     if (event.key === 'Escape') {
+      // 这里已经处理掉的 Esc 只关最内层（换说法 / 讲解），不能再冒泡到
+      // ensureLayer() 里挂在 document 上的监听，否则整个场景层会被一起关掉。
       if (state.rephraseOpen && state.busyKind !== 'rephrase') {
         event.preventDefault();
+        event.stopPropagation();
         closeRephrase();
         return;
       }
       if (state.explain || state.errorKind === 'explain') {
+        event.stopPropagation();
         state.explain = null;
         state.explainWord = '';
         state.error = '';

@@ -13,7 +13,7 @@
 - 许可证：MIT License，Copyright (c) 2025 Linwei（已核对仓库 LICENSE 原文）
 - 本项目用到的部分：
   - `assets/wd/words-core.js` — 内置核心词库，取自 ECDICT 快照 `d1ecbdf9ee2b920afb6f430ca6b6bb9f`（770,611 行），选词口径为 frq/bnc 最小非零排名
-  - `assets/wd/content/words-extra.json` — 按 ECDICT 的 `tag` 字段切分的扩展词库（cet46 = `cet4+cet6`、kaoyan = `ky`、gre = `gre`、abroad = `ielts+toefl`、tem8 = `ielts+ky+toefl`、phd = `gre+ielts+ky+toefl`）
+  - `assets/wd/content/words-extra.json` — 8 个补充词条（anti- / bi- / semi- / super- / tele- / non- / pre- / trans- 各一词）；释义、音标、词频与考试标签沿用 ECDICT 字段，词缀与 `affixConfidence` 由本项目切分生成
   - 单词的中文释义、音标、词性、BNC/当代语料库词频、考试标签，均来自 ECDICT
 
 关于释义本身的来源：ECDICT 的中文释义不是它原创的。按其仓库 README 自述，数据是多年间从公开资料整理而来，包括一份 EDictAZ.txt 词表、四六级至 GRE 的考试词汇表、以及 Linux 下的开源字典 `cdict-1.0-1.rpm`（mdict 主词库也由 cdict 转换得到），之后按 BNC 前 16 万词校对补全。ECDICT 的 MIT 覆盖它自己的整理成果与代码；底层词条最初取自哪部词典、各自什么版权状态，ECDICT 侧没有逐条澄清。本仓库只是原样转分发 ECDICT 的数据，没有再做加工。

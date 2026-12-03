@@ -1545,13 +1545,26 @@ body.is-session .session-body {
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* 高窗口下题组整体居中；内容溢出时回落为顶部对齐，保持可滚 */
+  justify-content: safe center;
 }
 body.is-session .session-body > .reveal-anim {
   display: flex;
   flex-direction: column;
-  flex: 1 0 auto;
+  flex: 0 0 auto;
 }
-body.is-session .session-body .action-row { margin-top: auto; }
+
+/* 编辑态（练习中点「修改」）：选词面板留在定高应用里自己滚，
+   不再靠根文档溢出滚动补齐；前面的块在专注态都已隐藏，去掉空出来的上边距 */
+body.is-session #pickerSheet:not([hidden]) {
+  /* 不拉伸：高窗口保持内容高度；放不下时收缩并在自己内部滚 */
+  flex: 0 1 auto;
+  min-height: 0;
+  margin-top: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
 
 /* ---------- 14. 响应式 ---------- */
 @media (max-width: 920px) {
