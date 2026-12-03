@@ -4029,6 +4029,15 @@ function undoBlockedFromSettings() {
 
 function restartSession() {
   if (!session) return;
+  // 单词重练的「再来一轮」必须还是这个词：把 countMode 'single' 交给
+  // buildQueue('wrong', …) 会因数量非法回落到 10 词错题本
+  if (session.countMode === 'single') {
+    const card = session.queue[0];
+    const word = card && card.word ? card.word.word : '';
+    if (!word || isHiddenWord(word)) { toast('这个词已不在练习范围里，不再重练'); return; }
+    startSessionForWord(word);
+    return;
+  }
   const src = session.source;
   const count = session.countMode;
   const drillRoot = session.drillRoot;
@@ -5640,7 +5649,8 @@ function startSessionForWord(word) {
     startedAt: Date.now(),
     finished: false
   };
-  track('practice_start', { source: 'single', word: w.word });
+  // 埋点 source 与 session.source 对齐（都是错题本来源），用 countMode 区分单词重练
+  track('practice_start', { source: 'wrong', countMode: 'single', total: 1, direction: settings.direction, word: w.word });
   sessionEditing = false;
   renderSession();
   showView('practice');
