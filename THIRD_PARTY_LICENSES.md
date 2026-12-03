@@ -49,7 +49,7 @@ SOFTWARE.
 - 发布仓库：rhasspy / piper-voices
 - 来源：https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/ljspeech/high
 - 训练数据：LJ Speech Dataset — https://keithito.com/LJ-Speech-Dataset/
-- 许可证：**Public Domain**（依据该声库 `MODEL_CARD` 的 Dataset License 字段）
+- 模型卡标注：`MODEL_CARD` 只声明了训练数据的许可证（`## Dataset` → `License: public domain`），**没有单独声明声库权重本身的许可**；piper-voices 仓库也未见仓库级 LICENSE 文件。此处不作推断。
 - 参数：en_US、单说话人、high 音质、22,050 Hz
 
 `MODEL_CARD` 原文摘要：

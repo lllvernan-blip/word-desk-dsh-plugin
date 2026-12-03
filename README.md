@@ -78,7 +78,7 @@ config:
 | --- | --- |
 | `lib/index.js` | Host 半：注册 `/wd` 静态路由、一次性令牌桥接、调用 LLM |
 | `lib/client.js` | Client 半（预构建）：注册侧栏页签 / 顶栏入口 / 左侧栏页面 |
-| `assets/wd/` | Word Desk 静态站点与单词音频（约 30MB，3400+ 文件） |
+| `assets/wd/` | Word Desk 静态站点与单词音频（约 22MB，3400+ 文件） |
 | `cordis.patch.yml` | bundle patch：插入 `word-desk-bridge` 并带默认 provider/model |
 | `package.json` | `dsh` 字段声明 bundle 与 client |
 
@@ -86,7 +86,7 @@ config:
 
 - 目前仅在**桌面端**验证通过。
 - 面向 DSH **0.2.2-rc.5**；peer 依赖 `@deepseek-ai/dsh-llm` 要求 `>=0.2.2-rc.5 <0.3.0`（并标记为 optional）。
-- `assets/wd/` 体积较大（约 30MB），首次安装 / 克隆会慢一些。
+- `assets/wd/` 体积较大（约 22MB，其中 3400 个音频约 14MB），首次安装 / 克隆会慢一些。
 
 ## 开发
 

@@ -16,6 +16,8 @@
   - `assets/wd/content/words-extra.json` — 按 ECDICT 的 `tag` 字段切分的扩展词库（cet46 = `cet4+cet6`、kaoyan = `ky`、gre = `gre`、abroad = `ielts+toefl`、tem8 = `ielts+ky+toefl`、phd = `gre+ielts+ky+toefl`）
   - 单词的中文释义、音标、词性、BNC/当代语料库词频、考试标签，均来自 ECDICT
 
+关于释义本身的来源：ECDICT 的中文释义不是它原创的。按其仓库 README 自述，数据是多年间从公开资料整理而来，包括一份 EDictAZ.txt 词表、四六级至 GRE 的考试词汇表、以及 Linux 下的开源字典 `cdict-1.0-1.rpm`（mdict 主词库也由 cdict 转换得到），之后按 BNC 前 16 万词校对补全。ECDICT 的 MIT 覆盖它自己的整理成果与代码；底层词条最初取自哪部词典、各自什么版权状态，ECDICT 侧没有逐条澄清。本仓库只是原样转分发 ECDICT 的数据，没有再做加工。
+
 ECDICT 的 MIT 许可证要求保留版权声明和许可声明。完整 MIT 文本、版权行与来源见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
 
 ## 二、随插件分发的音频
