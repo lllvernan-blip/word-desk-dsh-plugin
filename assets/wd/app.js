@@ -1042,7 +1042,9 @@ let settings = {
   listenRate: 1,
   haptic: true,
   includeSpell: true,
-  showExamples: true
+  // 默认关：只有这一处声明缺省，loadState 的 !! 归一、备份恢复（从本对象起算）
+  // 与设置页复选框都以它为准
+  showExamples: false
 };
 let userWords = [];
 let remoteWords = [];
