@@ -259,6 +259,64 @@ if (process.argv.includes('--serve')) {
     assert.equal(typeof answer.error.details.nextToken, 'string', 'the page must still get its next token')
   })
 
+  test('the page gives up only after the Host worst case, then cancels', () => {
+    const host = createHost()
+    const body = String(host.request('/wd/bridge.js').body)
+    const timeout = Number(/setTimeout\([\s\S]*?\}, (\d+)\)/.exec(body)?.[1])
+    // One request may run two Host attempts of 170s each, so a shorter page
+    // budget would abandon an answer the Host is still going to deliver.
+    assert.ok(timeout >= 340000, `page timeout ${timeout} is shorter than two Host attempts`)
+    assert.match(body, /type: 'cancel'/)
+  })
+
+  test('cancelling stops the Host call, skips the retry and keeps the token rotation', async () => {
+    let route, rpc, started = 0, aborted = false
+    let announce
+    const reached = new Promise((resolve) => { announce = resolve })
+    apply({
+      effect: (fn) => fn(),
+      webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
+      connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      llm: {
+        async *stream(options) {
+          started += 1
+          if (started > 1) {
+            yield { type: 'text-delta', index: 0, text: 'ok' }
+            return
+          }
+          announce()
+          yield { type: 'text-delta', index: 0, text: 'partial' }
+          await new Promise((resolve) => {
+            if (options.signal.aborted) return resolve()
+            options.signal.addEventListener('abort', resolve, { once: true })
+          })
+          aborted = true
+          throw new Error('stream aborted')
+        },
+      },
+    }, {})
+    const res = {}
+    route.handler({ url: '/wd/bridge.js', method: 'GET' }, { writeHead(status, headers) { Object.assign(res, { status, headers }) }, end(body) { res.body = body } })
+    const token = bridgeToken(res.body)
+    const call = rpc('complete', { token, origin: ORIGIN, prompt: 'hello', requestId: 'wd-1' })
+    await reached
+
+    const foreign = await rpc('cancel', { token, requestId: 'wd-1', origin: 'http://evil.example' })
+    assert.equal(foreign.error.code, 'word-desk/bad-origin')
+    const wrongToken = await rpc('cancel', { token: 'deadbeef', requestId: 'wd-1', origin: ORIGIN })
+    assert.deepEqual(wrongToken, { ok: true, value: { cancelled: false } })
+    assert.equal(aborted, false, 'a cancel without the starting token must not stop the call')
+
+    assert.deepEqual(await rpc('cancel', { token, requestId: 'wd-1', origin: ORIGIN }), { ok: true, value: { cancelled: true } })
+    const answer = await call
+    assert.equal(aborted, true, 'the model stream must be aborted')
+    assert.equal(answer.ok, false)
+    assert.equal(answer.error.code, 'word-desk/cancelled')
+    assert.equal(started, 1, 'a cancelled request must not be retried')
+    assert.equal(typeof answer.error.details.nextToken, 'string', 'the page must still get its next token')
+    assert.equal((await rpc('complete', { token: answer.error.details.nextToken, origin: ORIGIN, prompt: 'hello' })).ok, true)
+  })
+
   test('activation removes only older Word Desk shell caches', async () => {
     const { handlers, state } = createWorker()
     let done
