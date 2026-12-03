@@ -67,7 +67,7 @@ config:
 
 这两个默认值只在作者的 DSH 环境里保证存在。若你的 DSH 没有这个 provider 或 model，场景对话会提示「当前 DSH 里找不到插件配置的 provider 或 model，请检查插件配置里的 provider 和 model」。
 
-插件没有应用内设置页，需要改 DSH profile 的 patch 文件：
+插件没有独立的设置页，但两个值都可以改。最省事的是在 DSH 的插件页里改（见下一节）；也可以直接改 DSH profile 的 patch 文件：
 
 1. 找到当前 profile 的 patch 文件（DSH 主目录默认 `~/.dsh`，可用 `$DSH_HOME` 覆盖）：
    - 桌面端：`~/.dsh/profiles/desktop/cordis.patch.yml`
@@ -87,12 +87,22 @@ config:
 
 不要改插件包内的 `cordis.patch.yml`：从 GitHub 安装时它位于包管理器缓存，更新或重装会被覆盖。
 
+### 在插件页里改（推荐）
+
+DSH 0.2.2-rc.5 及以上可以在应用内改这两个值，不用碰 patch 文件：
+
+1. 打开「插件」页 → 找到 Word Desk → 点进 `word-desk-bridge` 这一行。
+2. 在行页面里改 `provider` 和 `model`，点「保存」。
+
+保存后写入的就是上面那份 profile patch，两个字段是 volatile 的，DSH 直接把新值提交进正在运行的引用，不需要重启插件，下一次对话即生效。
+
 ## 目录结构
 
 | 路径 | 说明 |
 | --- | --- |
 | `lib/index.js` | Host 半：注册 `/wd` 静态路由、一次性令牌桥接、调用 LLM |
-| `lib/client.js` | Client 半（预构建）：注册侧栏页签 / 顶栏入口 / 左侧栏页面 |
+| `lib/client.js` | Client 半（预构建）：注册侧栏页签 / 顶栏入口 / 左侧栏页面 / 插件页的 provider、model 配置 |
+| `locale/`、`icon.svg` | DSH 读取的插件显示名、描述与图标 |
 | `assets/wd/` | Word Desk 静态站点与单词音频（3,420 个文件，约 16.1 MB） |
 | `cordis.patch.yml` | bundle patch：插入 `word-desk-bridge` 并带默认 provider/model |
 | `package.json` | `dsh` 字段声明 bundle 与 client |

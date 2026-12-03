@@ -31,6 +31,8 @@
   "files": [
     "lib/",
     "assets/",
+    "locale/",
+    "icon.svg",
     "cordis.patch.yml",
     "README.md",
     "NOTICE.md",
@@ -42,6 +44,8 @@
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
   "dsh": {
@@ -54,10 +58,14 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.5 <0.3.0"
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.5 <0.3.0",
+    "@deepseek-ai/schemastery": ">=3.18.0 <4.0.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-llm": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
       "optional": true
     }
   }

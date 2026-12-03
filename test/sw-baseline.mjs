@@ -4,7 +4,7 @@
 import { registerHooks } from 'node:module'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import vm from 'node:vm'
 
@@ -23,14 +23,48 @@ export const createSystemMessage = (text) => ({ role: 'system', content: [{ type
 export const createAssistantMessage = (input) => ({ role: 'assistant', ...input })
 export const createUserMessage = (input) => ({ role: 'user', ...input })
 `
-registerHooks({
-  resolve(specifier, context, next) {
-    return specifier === '@deepseek-ai/dsh-llm'
-      ? { url: 'data:text/javascript,' + encodeURIComponent(SDK_STUB), shortCircuit: true }
-      : next(specifier, context)
+// Only what lib/index.js uses: an object schema whose fields resolve to the
+// volatile references the Loader commits in place.
+const SCHEMASTERY_STUB = `
+const field = (fallback) => {
+  const meta = { default: fallback }
+  const chain = {
+    meta,
+    default(value) { meta.default = value; return chain },
+    volatile() { meta.volatile = true; return chain },
+  }
+  return chain
+}
+const object = (dict) => ({
+  '~standard': {
+    vendor: 'schemastery',
+    validate(raw) {
+      const source = raw && typeof raw === 'object' ? raw : {}
+      const value = {}
+      for (const [key, schema] of Object.entries(dict)) {
+        const current = typeof source[key] === 'string' ? source[key] : schema.meta.default
+        let held = current
+        const ref = { get: () => held, set: (next) => { held = next } }
+        value[key] = schema.meta.volatile ? ref : current
+      }
+      return { value }
+    },
   },
 })
-const { apply } = await import('../lib/index.js')
+export default { object, string: () => field(undefined) }
+`
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === '@deepseek-ai/dsh-llm') {
+      return { url: 'data:text/javascript,' + encodeURIComponent(SDK_STUB), shortCircuit: true }
+    }
+    if (specifier === '@deepseek-ai/schemastery') {
+      return { url: 'data:text/javascript,' + encodeURIComponent(SCHEMASTERY_STUB), shortCircuit: true }
+    }
+    return next(specifier, context)
+  },
+})
+const { apply, Config } = await import('../lib/index.js')
 
 const HOST = '127.0.0.1'
 const PREFERRED_PORT = 4321
@@ -368,5 +402,48 @@ if (process.argv.includes('--serve')) {
     assert.match(body, /SHELL_CACHE_PREFIX/)
     assert.match(body, /NEURAL\.urls\.clear\(\)/)
     assert.match(readFileSync(new URL('index.html', SITE), 'utf8'), /首次打开需要联网重新缓存/)
+  })
+
+  test('a volatile config write reaches the next request without a remount', async () => {
+    let route, rpc, options
+    const config = Config['~standard'].validate({ provider: 'deepseek-account', model: 'deepseek-flash' }).value
+    apply({
+      effect: (fn) => fn(),
+      webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
+      connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      llm: { async *stream(value) { options = value; yield { type: 'text-delta', index: 0, text: 'ok' } } },
+    }, config)
+    const res = {}
+    route.handler({ url: '/wd/bridge.js', method: 'GET' }, { writeHead(status, headers) { Object.assign(res, { status, headers }) }, end(body) { res.body = body } })
+    const first = await rpc('complete', { token: bridgeToken(res.body), origin: ORIGIN, prompt: 'hello' })
+    assert.equal(first.value.model, 'deepseek-flash')
+    // The Loader commits a settings write into the running reference, so a
+    // value captured in apply() would keep answering with the old model.
+    config.model.set('deepseek-chat')
+    const second = await rpc('complete', { token: first.value.nextToken, origin: ORIGIN, prompt: 'hello' })
+    assert.equal(second.value.model, 'deepseek-chat')
+    assert.equal(options.model, 'deepseek-chat')
+  })
+
+  test('the Plugins page gets a configuration entry for the bridge row', () => {
+    const client = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+    assert.match(client, /ROW_CONFIG_KEY = 'word-desk-dsh-plugin#word-desk-bridge'/)
+    assert.match(client, /ctx\.slots\.inject\('plugins\.row\.config'/)
+    assert.match(client, /key: ROW_CONFIG_KEY/)
+  })
+
+  test('the package exports the locale and icon resources dsh reads for plugin metadata', () => {
+    const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    assert.equal(manifest.exports['./locale/*.json'], './locale/*.json')
+    assert.equal(manifest.exports['./icon'], './icon.svg')
+    assert.ok(manifest.files.includes('locale/') && manifest.files.includes('icon.svg'))
+    // English is the resource dsh resolves first; every other file in that
+    // directory must carry a language id as its filename.
+    const dir = new URL('../locale/', import.meta.url)
+    assert.ok(existsSync(new URL('en.json', dir)))
+    for (const name of readdirSync(dir)) {
+      assert.match(name, /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*\.json$/)
+    }
+    assert.ok(existsSync(new URL('../icon.svg', import.meta.url)))
   })
 }
