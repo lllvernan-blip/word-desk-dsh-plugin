@@ -358,4 +358,15 @@ if (process.argv.includes('--serve')) {
     // 启动与导入都不再请求不存在的 audio/index.json
     assert.doesNotMatch(app, /loadAudioIndex\(\), loadNeuralIndex\(\)/)
   })
+
+  test('clearing all local data really removes the shell cache and the neural urls', () => {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const body = /async function clearAllLocalData\(\) \{([\s\S]*?)\n\}/.exec(app)?.[1] || ''
+    assert.ok(body, 'clearAllLocalData must exist')
+    // 外壳缓存里装着离线外壳、词库与 audio-neural 发音：只删 wtp-audio-v* 时
+    // 这个按钮等于什么都没清，blob URL 也还在内存里可用
+    assert.match(body, /SHELL_CACHE_PREFIX/)
+    assert.match(body, /NEURAL\.urls\.clear\(\)/)
+    assert.match(readFileSync(new URL('index.html', SITE), 'utf8'), /首次打开需要联网重新缓存/)
+  })
 }

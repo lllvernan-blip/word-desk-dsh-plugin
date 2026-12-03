@@ -5007,7 +5007,7 @@ function armClearData() {
   }
   btn.dataset.armed = '1';
   btn.classList.add('is-danger');
-  btn.textContent = '再点一次确认清除';
+  btn.textContent = '再点一次确认清除（离线缓存也会删）';
   clearArmTimer = setTimeout(() => {
     btn.dataset.armed = '';
     btn.classList.remove('is-danger');
@@ -5040,10 +5040,17 @@ async function clearAllLocalData() {
     AUDIO.loading.clear();
     AUDIO.els.clear();
     AUDIO.index = null;
-    // 只删音频包缓存，保留应用外壳（内置词库在 words.js 里，不受影响）
+    // 神经语音的 blob URL 同样要作废：它对应的 mp3 就在下面要删的外壳缓存里
+    NEURAL.urls.forEach((u) => { try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ } });
+    NEURAL.urls.clear();
+    NEURAL.loading.clear();
+    // 外壳缓存里同时装着离线外壳、词库内容与 audio-neural 发音：
+    // 只删旧的 wtp-audio-v* 等于「清除全部数据」什么都没清掉
     if ('caches' in window) {
       const keys = await caches.keys();
-      await Promise.all(keys.filter((k) => k.startsWith(AUDIO_CACHE_PREFIX)).map((k) => caches.delete(k)));
+      await Promise.all(keys
+        .filter((k) => k.startsWith(AUDIO_CACHE_PREFIX) || k.startsWith(SHELL_CACHE_PREFIX))
+        .map((k) => caches.delete(k)));
     }
     location.reload();
   } catch (e) {
