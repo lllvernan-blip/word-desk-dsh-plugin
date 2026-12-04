@@ -2,9 +2,21 @@
 
 Word Desk 是 DeepSeek Harness（DSH）的背单词 + 场景对话插件：在 DSH 内以同源 iframe 打开 Word Desk 静态站点，通过一次性令牌的 LLM 桥接，实现场景练习与多轮对话。
 
-## 快速安装（无需命令行）
+## 安装
 
-这个插件用**一个文件**分发：`word-desk-dsh-plugin-0.1.0.tgz`（约 13 MB）。不需要 Git、不需要 SSH key、不需要 npm / pnpm 命令，也不需要改任何配置文件。
+先看你属于哪种机器，再往下走：
+
+| 你的机器 | 走哪条 |
+| --- | --- |
+| Windows，或者从没装过 git | **本地 tgz**，见路线一 |
+| macOS / Linux，有 git，网络能正常访问 GitHub | **仓库地址**，见路线二；想省事也可以直接用 tgz |
+| 网络连不上 GitHub | **本地 tgz** |
+
+两条路装出来的插件完全一样，区别只在安装那一步要不要碰网络和 git。
+
+### 路线一：本地 tgz（不需要网络，不需要 git）
+
+这个插件可以用**一个文件**分发：`word-desk-dsh-plugin-0.1.0.tgz`（约 13 MB）。不需要 Git、不需要 SSH key、不需要 npm / pnpm 命令，也不需要改任何配置文件。
 
 ### 你会收到
 
@@ -38,15 +50,22 @@ Word Desk 是 DeepSeek Harness（DSH）的背单词 + 场景对话插件：在 D
 
 配置会由插件页自动写进当前 profile；不要手动改插件包里的 `cordis.patch.yml`。
 
-### 为什么不要用 GitHub 地址装（原故障原因）
+### 路线二：用 GitHub 地址装
 
-DSH 的「Git 仓库」安装会把地址交给 pnpm，而 pnpm 对 GitHub 默认先走 HTTPS。若这台机器的 git 只能通过 SSH 访问 GitHub（例如网络或代理只放行 22 端口），pnpm 在解析阶段就会报：
+直说前提：这条路对机器有要求，不满足就是装不上，不是插件的问题。
+
+**前提一：这台机器上有 `git`。** Windows 默认不装 git，没装的情况下 pnpm 第一步就报：
 
 ```text
-ERR_PNPM_GIT_RESOLVE_FAILED
+'git' 不是内部或外部命令，也不是可运行的程序
+ERR_PNPM_GIT_RESOLVE_FAILED ... git ls-remote failed
 ```
 
-这一步发生在插件代码下载之前，插件本身无法绕过。改用本机 tgz 安装，完全不经过 Git 和网络，只读取本地文件。
+**前提二：网络能正常访问 GitHub。** 能连但很慢同样失败，pnpm 会在解析阶段就判超时。实测过一台直连的机器：`git ls-remote` 十秒内传不到 2 KB，git 自己放弃，DSH 把结果翻译成「无法访问 GitHub，请尝试其他安装来源」。
+
+两个前提都在的情况下，走法：插件 → 添加插件 → 选「Git 仓库 / 包名」→ 粘贴地址 → 安装。
+
+注意「安装源」那个下拉管的是 **npm registry**，选中国大陆镜像源只会让按包名安装变快，对 GitHub 地址无效，两者是不同通道。
 
 其他分发方式为什么不用：
 
@@ -107,6 +126,7 @@ dsh plugin --profile web add github:lllvernan-blip/word-desk-dsh-plugin
 
 | 路径 | 说明 |
 | --- | --- |
+| `AGENTS.md` | 仓库地图：每个文件干什么、改一处要同步哪一处 |
 | `lib/index.js` | Host 半：注册 `/wd` 静态路由、一次性令牌桥接、调用 LLM、模型路由解析 |
 | `lib/client.js` | Client 半（预构建）：注册侧栏页签 / 顶栏入口 / 左侧栏页面 / 插件页的模型选择 |
 | `locale/`、`icon.svg` | DSH 读取的插件显示名、描述与图标 |
@@ -133,7 +153,7 @@ npm run pack:plugin -- --skip-tests
 
 ## 已知限制
 
-- 目前仅在 **macOS 的 DSH 桌面端**完成打包、安装与加载验证；Windows 桌面端使用同一个「添加插件 → 粘贴本地 tgz 路径」入口，尚未实机验证。
+- 已在 **macOS 桌面端**和 **Windows 桌面端**完成实机验证：Host 静态路由返回 200、`/wd/bridge.js` 正常注入一次性令牌、插件行 `enabled: true`。Windows 那台缺 git，走的是本地 tgz。
 - 面向 DSH **0.2.2-rc.5**；peer 依赖 `@deepseek-ai/dsh-llm` 要求 `>=0.2.2-rc.5 <0.3.0`（并标记为 optional）。
 - `assets/wd/` 体积较大（约 15.4 MB，其中 3,400 个发音 MP3 约 13.6 MB），安装比纯代码插件稍慢。
 - 插件界面文案目前为中文；`locale/` 只影响 DSH 插件列表里的名称与描述。
@@ -150,7 +170,8 @@ npm run pack:plugin -- --skip-tests
 ```sh
 npm test           # 路由、一次性令牌桥接、模型路由、Service Worker 缓存
 npm run test:web   # 词库数据完整性、场景判定纯逻辑
-npm run test:all   # 上面两套一起跑，CI 用的就是这个
+npm run test:docs  # 文档防腐：路径、命令、版本号、文件清单
+npm run test:all   # 上面几套一起跑，CI 用的就是这个
 ```
 
 `test/harness.mjs` 从 `assets/wd/` 的真实源码里把函数文本抽出来，放进裸 vm 上下文执行，所以被测的是会上线的那份代码，不是另写一份复刻实现。

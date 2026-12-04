@@ -1,0 +1,77 @@
+# Word Desk · DSH 插件 — 仓库地图
+
+给接手的人和 agent 看。用户怎么装看 [README](./README.md)，版权归属看 [NOTICE](./NOTICE.md)。
+
+这份文件只放**很少变的东西**：每个文件干什么、改哪里要动哪里。会变的数字（体积、条数、版本）不放这里，它们各自只有一处定义，由 `test/docs.mjs` 盯着。
+
+## 是什么
+
+DeepSeek Harness 的背单词插件。在 DSH 里以同源 iframe 打开一个静态练习站，通过一次性令牌的桥接调用宿主自己的 LLM。
+
+两半：
+
+- **Host 半** `lib/index.js` — 注册 `/wd/` 静态路由、签发一次性令牌、把页面发来的对话转给 `ctx.llm.stream`，并解析该用哪个 provider/model。
+- **浏览器半** `lib/client.js` — 在 DSH 里注册三个入口（右侧栏页签、顶栏按钮、左侧栏整页），把页面装进 iframe，并代理页面与 Host 之间的消息。
+
+`assets/wd/` 是练习站本体，从 Word Desk 网页版原样带入，改它等于改网页版。
+
+## 文件地图
+
+<!-- files:begin -->
+- `lib/index.js` — Host 半：静态路由、令牌、LLM 桥接、provider/model 解析、插件行配置端点
+- `lib/client.js` — 浏览器半：三个入口的注册、iframe 容器、消息代理、插件行配置界面
+- `cordis.patch.yml` — 插件的 profile 补丁，声明往宿主里插入 `word-desk-bridge` 这一行
+- `package.json` — 包元数据、`dsh` 字段（bundle patch / client 平台）、scripts、`files` 白名单
+- `scripts/pack.mjs` — 打包分发件：`npm pack`、逐文件核对、校验本机痕迹、出 sha256
+- `test/harness.mjs` — 从 `assets/wd/` 真实源码里抽函数文本进 vm 跑，其余测试共用
+- `test/sw-baseline.mjs` — Host 半的主测试：路由、令牌、桥接、模型解析、插件行配置
+- `test/web-data.mjs` — 词库与音频索引的数据完整性
+- `test/web-scene.mjs` — 场景练习的纯逻辑（词形、整词匹配、完成度、复习合并）
+- `test/docs.mjs` — 本文件与 README 的腐化检查：路径、命令、版本号、文件清单
+- `assets/wd/index.html` — 练习站入口页
+- `assets/wd/app.js` — 练习站主程序
+- `assets/wd/scene.js` — 场景对话
+- `assets/wd/words.js`、`assets/wd/words-core.js` — 词库本体（`words-core.js` 自动生成，勿手改）
+- `assets/wd/styles.css`、`assets/wd/scene.css` — 样式
+- `assets/wd/sw.js` — Service Worker，`app.js`/样式走网络优先
+- `assets/wd/content/` — 词根、例句、敏感词、扩展词
+- `assets/wd/audio-neural/` — 发音音频与索引
+- `locale/zh.json`、`locale/en.json` — 插件在 DSH 里的显示名与说明
+- `.github/workflows/test.yml` — CI，跑 `npm run test:all`
+- `README.md` — 给装着用的人：安装、模型设置、更新
+- `NOTICE.md`、`THIRD_PARTY_LICENSES.md` — 第三方来源与许可
+<!-- files:end -->
+
+## 改一处要同步的另一处
+
+| 动了什么 | 必须一起改 | 谁会发现 |
+| --- | --- | --- |
+| 新增或删除 `lib/` `test/` `scripts/` 下的文件 | 上面的文件地图 | `test/docs.mjs` |
+| `package.json` 的 `version` | README 里所有 tgz 文件名 | `test/docs.mjs` |
+| `package.json` 的 scripts | README 里点名的每条命令 | `test/docs.mjs` |
+| 加入新的第三方数据、音频、声库 | `NOTICE.md` + `THIRD_PARTY_LICENSES.md` | 人工，没有自动闸门 |
+| 词库条数或列结构 | `test/web-data.mjs` 的断言 | `npm test` |
+| `lib/client.js` 的 `inject` 数组 | `test/sw-baseline.mjs` 里那条入口断言 | `npm test` |
+| provider/model 的解析顺序 | README「第一次打开」一节 | 人工 |
+| 安装方式或分发渠道 | README「快速安装」整节 | 人工 |
+
+## 三条硬约束
+
+1. **`cordis.patch.yml` 里不许写 provider/model。** 写了就只在作者机器上成立，别人装完调不通模型。解析在 `lib/index.js` 的 `resolveModelRoute`，顺序是插件设置 → 宿主默认模型 → 第一个有模型的 provider。
+2. **`dsh.profile.bundles` 是 DSH 启动时的快照。** 改了插件清单要重启整个 DSH，刷新页面没用。
+3. **本机是 `link:` 安装。** `~/.dsh/profiles/desktop/node_modules/word-desk-dsh-plugin` 软链到本仓库，改代码立刻生效，不要去「添加插件」里重装。
+
+## 已知的坑
+
+- **Git 地址这条路对普通 Windows 用户走不通，跟插件无关。** DSH 把任务交给 pnpm 之前先自己跑一遍 `git ls-remote` 探主机，`githubConnectionTimeoutMs` 默认 5000 ms；机器没有 git 时这一步直接 ENOENT。DSH 自带文档的原话是「只通过 Git 检查」。改用 npm 包名或本地 tgz，两条都不碰 git。
+- **DSH 的「安装源」只管 npm registry**，选了镜像对 Git 地址无效，两条通道不同。
+- **`dsh.client.platform` 写的是 `web`**，桌面端能用，macOS 与 Windows 都实机验证过。
+- **`.view-practice` 和 `.train-sheet` 是阅读列布局**，靠 `max-width` 加 `margin: 0 auto` 居中。`body.is-session` 下 `.views` 变成 flex 列，这两层成了 flex item，auto 外边距会取消拉伸，宽度退化成内容宽度。内嵌要铺满必须显式写 `width: 100%`，只放开 `max-width` 不够，改动在 `assets/wd/styles.css` 末尾那段内嵌样式里。
+- **不要靠改宿主外壳来适配宽度。** 试过在 `lib/client.js` 里清祖先节点的 `max-width`，无效，已还原。宿主给的就是阅读列宽度，这个宽度由它在自己的容器里决定，与我们无关。
+
+## 常见任务
+
+- **跑全部测试**：`npm run test:all`
+- **打分发件**：`npm run pack:plugin`，产物在 `dist/`
+- **改词库**：`assets/wd/words-core.js` 是生成物，重新生成后要重新应用文件头记的四条手改备忘
+- **发版**：改 `version` → 跑 `test:all` → `pack:plugin` → 提交 → 推送 → 把新 tgz 发给用的人

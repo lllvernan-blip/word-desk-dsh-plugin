@@ -26,7 +26,8 @@
   "scripts": {
     "test": "node test/sw-baseline.mjs",
     "test:web": "node --test test/web-data.mjs test/web-scene.mjs",
-    "test:all": "node test/sw-baseline.mjs && node --test test/web-data.mjs test/web-scene.mjs",
+    "test:docs": "node --test test/docs.mjs",
+    "test:all": "node test/sw-baseline.mjs && node --test test/web-data.mjs test/web-scene.mjs test/docs.mjs",
     "smoke": "node test/sw-baseline.mjs --serve",
     "pack:plugin": "node scripts/pack.mjs"
   },
