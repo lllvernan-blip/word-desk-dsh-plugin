@@ -680,4 +680,24 @@ if (process.argv.includes('--serve')) {
     assert.match(load, /DB\.allStrict\('srs'\)/)
     assert.doesNotMatch(load, /DB\.all\('(kv|userWords|srs)'\)/, 'loadState must not use the lossy fallback for core state')
   })
+
+  // --- Fix 7: one shared content-width token across home / practice / chat ---
+  test('home, practice and the chat layer share one content width and an aligned topbar', () => {
+    const styles = readFileSync(new URL('styles.css', SITE), 'utf8')
+    const sceneCss = readFileSync(new URL('scene.css', SITE), 'utf8')
+    const html = readFileSync(new URL('index.html', SITE), 'utf8')
+    assert.match(styles, /--content-max:\s*1056px/)
+    assert.match(styles, /\.views\s*\{[^}]*max-width:\s*var\(--content-max\)/)
+    assert.match(styles, /\.view-practice\s*\{[^}]*max-width:\s*var\(--content-max\)/)
+    assert.match(styles, /\.train-sheet\s*\{[^}]*max-width:\s*var\(--content-max\)/)
+    assert.match(styles, /body\.is-session \.train-sheet\s*\{[^}]*max-width:\s*var\(--content-max\)/)
+    assert.match(styles, /body\.is-session \.view-practice[\s\S]*?max-width:\s*var\(--content-max\)/)
+    assert.match(sceneCss, /\.scene-layer-shell\s*\{[^}]*width:\s*min\(100%,\s*var\(--content-max\)\)/)
+    // topbar stays full-bleed but its inner row aligns to the same content width
+    assert.match(html, /class="topbar-inner"/)
+    assert.match(styles, /\.topbar-inner\s*\{[^}]*max-width:\s*var\(--content-max\)/)
+    // the old tablet re-narrowing must not shrink the plugin pages again
+    assert.doesNotMatch(styles, /max-width:\s*760px/)
+    assert.doesNotMatch(styles, /max-width:\s*680px/)
+  })
 }
