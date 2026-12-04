@@ -1,6 +1,6 @@
 {
   "name": "word-desk-dsh-plugin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Word Desk inside DeepSeek Harness: same-origin iframe, scene practice and multi-turn dialogue over a one-shot-token LLM bridge",
   "license": "MIT",

@@ -16,12 +16,12 @@ Word Desk 是 DeepSeek Harness（DSH）的背单词 + 场景对话插件：在 D
 
 ### 路线一：本地 tgz（不需要网络，不需要 git）
 
-这个插件可以用**一个文件**分发：`word-desk-dsh-plugin-0.1.0.tgz`（约 13 MB）。不需要 Git、不需要 SSH key、不需要 npm / pnpm 命令，也不需要改任何配置文件。
+这个插件可以用**一个文件**分发：`word-desk-dsh-plugin-0.1.1.tgz`（约 13 MB）。不需要 Git、不需要 SSH key、不需要 npm / pnpm 命令，也不需要改任何配置文件。
 
 ### 你会收到
 
-- `word-desk-dsh-plugin-0.1.0.tgz`（不要解压）
-- 需要核对文件时，再对照同目录的 `word-desk-dsh-plugin-0.1.0.tgz.sha256`
+- `word-desk-dsh-plugin-0.1.1.tgz`（不要解压）
+- 需要核对文件时，再对照同目录的 `word-desk-dsh-plugin-0.1.1.tgz.sha256`
 
 ### 四步装好
 
@@ -30,8 +30,8 @@ Word Desk 是 DeepSeek Harness（DSH）的背单词 + 场景对话插件：在 D
 3. 在“包名或地址”里粘贴 tgz 的完整路径：
    - Windows：在文件资源管理器里按住 **Shift** 右键点这个 tgz →「复制文件地址」，回到 DSH 粘贴；如果两端带英文引号，把引号删掉。
    - macOS：在访达里按住 **Option** 右键点这个 tgz →「拷贝 … 为路径名」，再粘贴。
-   - Windows 示例：`C:\Users\你的名字\Downloads\word-desk-dsh-plugin-0.1.0.tgz`
-   - macOS 示例：`/Users/你的名字/Downloads/word-desk-dsh-plugin-0.1.0.tgz`
+   - Windows 示例：`C:\Users\你的名字\Downloads\word-desk-dsh-plugin-0.1.1.tgz`
+   - macOS 示例：`/Users/你的名字/Downloads/word-desk-dsh-plugin-0.1.1.tgz`
    - 如果粘贴后提示路径不存在，先把 tgz 放到 `D:\WordDesk\` 这类简单路径（不要带引号）再复制一次。
 4. 点「安装」→ 完成后点「立即启用」。若界面提示重启或刷新，按提示做一次。
 
@@ -97,7 +97,7 @@ ERR_PNPM_GIT_RESOLVE_FAILED ... git ls-remote failed
 dsh plugin --profile web add link:/absolute/path/to/word-desk-dsh-plugin
 
 # 本机 tgz
-dsh plugin --profile web add /absolute/path/to/word-desk-dsh-plugin-0.1.0.tgz
+dsh plugin --profile web add /absolute/path/to/word-desk-dsh-plugin-0.1.1.tgz
 
 # GitHub（仅在 HTTPS 可访问时）
 dsh plugin --profile web add github:lllvernan-blip/word-desk-dsh-plugin
