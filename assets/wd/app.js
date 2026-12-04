@@ -16,8 +16,8 @@ const CONFIG = {
   markReportUrl: ''
 };
 
-/* 功能开关：听音拼写已恢复，但只对 audio/index.json 里真实存在的词开放；
-   没有离线音频的词一律走文字练习，绝不用语音合成凑发音。 */
+/* 功能开关：听音拼写已恢复，但只对神经语音包里真实存在的词开放；
+   没有音频的词一律走文字练习，绝不用语音合成凑发音。 */
 const FEATURES = {
   listenDictation: true
 };
@@ -404,29 +404,20 @@ function reportVoiceFailure(reason) {
   toast(VOICE_HINT_TEXT[key]);
 }
 
-/* ---------- 离线发音包：分片存储 + 字节区间读取 ----------
-   3400 个词全放在 audio/ 会变成 3400 个文件，静态托管同步慢且容易发布失败。
-   所以切成多个 pack-XX.bin（每片约 200 词），index.json 记录每个词的 [包序号, 偏移, 长度]。
-   播放某个词只发一个几 KB 的 Range 请求，不下载整包。
-   音频由 Piper + LJSpeech 声库（public domain）预生成，构建脚本 tools/build-audio-bundles.py。 */
+/* ---------- 播放状态 ----------
+   发音只有神经语音包一处来源（每个词一个 mp3），Service Worker 预缓存后离线可播；
+   这里只留播放过程中的运行时状态，词条音频不再单独缓存。 */
 const AUDIO = {
-  dir: './audio/',
-  indexUrl: './audio/index.json',
-  index: null,
-  indexLoading: null,
-  urls: new Map(),      // word -> objectURL，会话内复用
-  loading: new Map(),   // word -> Promise<url|null>，避免同一个词并发重复请求
   els: new Map(),       // word -> Audio 元素
   current: null,
   waSource: null,
   ctx: null,
-  seq: 0,               // 播放请求序号：切题/新播放时作废进行中的加载
-  cacheName: null       // 当前音频包的 Cache Storage 名字（跟 index.v 走）
+  seq: 0                // 播放请求序号：切题/新播放时作废进行中的加载
 };
 
 /* ---------- 神经语音音频包（edge-tts 预生成） ----------
-   每个词一个 mp3，索引只记文件路径与时长；不取代原 audio/ 分片包，
-   播放顺序是：神经语音命中 -> 原离线包 -> 系统 TTS。 */
+   每个词一个 mp3，索引只记文件路径与时长；
+   播放顺序是：神经语音命中 -> 系统 TTS。 */
 const NEURAL = {
   dir: './audio-neural/',
   indexUrl: './audio-neural/index.json',
@@ -441,64 +432,9 @@ function audioKey(word) {
   return normalizeEnglish(word).replace(/[^a-z]/g, '');
 }
 
-/* 音频解码/取包失败过的词：记住不再重试，也不再生成听音卡 */
-const AUDIO_BROKEN_KEY = 'wtp.audio.broken';
-/* 失败名单按「音频包版本:词」记，音频包重建后旧记录自然失效 */
-function audioBrokenKey(key) {
-  const v = (AUDIO.index && AUDIO.index.v) || 1;
-  return v + ':' + key;
-}
-const AUDIO_BROKEN = new Set((() => {
-  try {
-    const list = JSON.parse(localStorage.getItem(AUDIO_BROKEN_KEY) || '[]');
-    return Array.isArray(list) ? list.filter((k) => typeof k === 'string').slice(-200) : [];
-  } catch (e) { return []; }
-})());
-function markAudioBroken(key) {
-  if (!key) return;
-  const k = audioBrokenKey(key);
-  if (AUDIO_BROKEN.has(k)) return;
-  AUDIO_BROKEN.add(k);
-  try { localStorage.setItem(AUDIO_BROKEN_KEY, JSON.stringify(Array.from(AUDIO_BROKEN).slice(-200))); } catch (e) { /* 隐私模式静默 */ }
-}
-
-/* 听音门槛：只有音频索引里真实存在、且没有失败记录的词才允许生成听音卡 */
-function hasOfflineAudio(word) {
-  const key = audioKey(typeof word === 'string' ? word : (word && word.word));
-  return !!(key && AUDIO.index && AUDIO.index.words && AUDIO.index.words[key] && !AUDIO_BROKEN.has(audioBrokenKey(key)));
-}
-
-/* 离线音频缓存：播过的词按词存进 Cache Storage，断网重载后仍可播放。
-   缓存名跟 index.json 的版本号走，音频包重建后旧缓存自然作废。 */
+/* 老版本离线分片包留下的缓存名（wtp-audio-v*）：老用户浏览器里可能还有，
+   音频缓存统计与「清理音频缓存」都要按这个前缀覆盖到。 */
 const AUDIO_CACHE_PREFIX = 'wtp-audio-v';
-function audioCacheName(v) { return AUDIO_CACHE_PREFIX + (Number(v) || 1); }
-function audioCacheUrl(key) { return new URL('./audio/w/' + key, location.href).href; }
-
-function audioCacheRead(name, key) {
-  if (!('caches' in window)) return Promise.resolve(null);
-  return caches.open(name)
-    .then((c) => c.match(audioCacheUrl(key)))
-    .then((r) => (r ? r.arrayBuffer() : null))
-    .catch(() => null);
-}
-
-function audioCacheWrite(name, key, buf) {
-  if (!('caches' in window) || !buf || !buf.byteLength) return;
-  try {
-    caches.open(name)
-      .then((c) => c.put(audioCacheUrl(key), new Response(buf, { headers: { 'content-type': 'audio/mpeg' } })))
-      .catch(() => {});
-  } catch (e) { /* ignore */ }
-}
-
-/* 音频包版本变了：删掉旧的词缓存，别拿旧字节配新索引 */
-function pruneAudioCaches(keep) {
-  if (!('caches' in window)) return;
-  caches.keys().then((names) => Promise.all(
-    names.filter((n) => n.indexOf(AUDIO_CACHE_PREFIX) === 0 && n !== keep)
-      .map((n) => caches.delete(n))
-  )).catch(() => {});
-}
 
 /* 音频缓存统计：按 Cache Storage 里实际存过的词片段累加数量与字节 */
 function formatBytes(n) {
@@ -570,14 +506,9 @@ async function clearAudioCache() {
   await Promise.all(items.map(([c, req]) => c.delete(req)));
   const legacy = (await caches.keys()).filter((n) => n.indexOf(AUDIO_CACHE_PREFIX) === 0);
   await Promise.all(legacy.map((n) => caches.delete(n)));
-  // 失败名单跟缓存同源，一起清掉
-  AUDIO_BROKEN.clear();
-  try { localStorage.removeItem(AUDIO_BROKEN_KEY); } catch (e) { /* ignore */ }
   // 内存里的 blob URL 也一起作废，下次播放重新取
-  [AUDIO.urls, NEURAL.urls].forEach((map) => {
-    map.forEach((u) => { try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ } });
-    map.clear();
-  });
+  NEURAL.urls.forEach((u) => { try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ } });
+  NEURAL.urls.clear();
   AUDIO.els.clear();
   await refreshAudioCacheStat();
   toast('音频缓存已清理');
@@ -609,98 +540,13 @@ function setPlayingState(btn, ms) {
   playingTimer = setTimeout(clearPlayingState, ms || 8000);
 }
 
-function loadAudioIndex() {
-  if (AUDIO.index) return Promise.resolve(AUDIO.index);
-  if (!AUDIO.indexLoading) {
-    AUDIO.indexLoading = fetch(AUDIO.indexUrl)
-      .then((r) => (r.ok ? r.json() : null))
-      .catch(() => null)
-      .then((d) => {
-      AUDIO.index = d;
-      AUDIO.indexLoading = null;
-      if (d) {
-        const name = audioCacheName(d.v);
-        if (AUDIO.cacheName !== name) { AUDIO.cacheName = name; pruneAudioCaches(name); }
-      }
-      return d;
-    });
-  }
-  return AUDIO.indexLoading;
-}
-
-/* 取某个词的音频，返回 blob URL；失败返回 null。
-   顺序：内存 -> Cache Storage（离线也能播播过的词）-> Range 取分片 -> 存 Cache。 */
-function loadAudioUrl(key) {
-  if (AUDIO_BROKEN.has(audioBrokenKey(key))) return Promise.resolve(null);
-  if (AUDIO.urls.has(key)) return Promise.resolve(AUDIO.urls.get(key));
-  if (AUDIO.loading.has(key)) return AUDIO.loading.get(key);
-  const task = (async () => {
-    // 缓存名跟着音频包版本（index.v）走，所以先拿到索引再查缓存；离线时索引走 SW 缓存
-    if (!AUDIO.cacheName) await loadAudioIndex();
-    const name = AUDIO.cacheName || audioCacheName(1);
-    const cachedBuf = await audioCacheRead(name, key);
-    if (cachedBuf) return toAudioUrl(key, cachedBuf);
-    const idx = await loadAudioIndex();
-    const slot = idx && idx.words ? idx.words[key] : null;
-    if (!slot) return null;
-    const pack = idx.packs[slot[0]];
-    if (!pack) return null;
-    const from = slot[1];
-    const to = from + slot[2] - 1;
-    try {
-      const res = await fetch(AUDIO.dir + pack, { headers: { Range: 'bytes=' + from + '-' + to } });
-      if (!res.ok) return null;
-      let buf = await res.arrayBuffer();
-      // 不依赖 Range 成功：iOS Safari / 某些 CDN 会忽略 Range 直接给 200 整包，
-      // 也可能给 206 却缺失或写错 Content-Range。统一按 index.json 的 slot 定位后再切。
-      const cr = res.headers.get('Content-Range');
-      const crMatch = cr ? /bytes\s+(\d+)-(\d+)\//i.exec(cr) : null;
-      let startsAt = null;
-      if (res.status !== 206) startsAt = 0;                    // 200：拿到的是整包
-      else if (crMatch) startsAt = Number(crMatch[1]);          // 206：按服务器声明的起点
-      else if (buf.byteLength === slot[2]) startsAt = from;     // 206 缺 C-R 但长度刚好是一个词的
-      if (startsAt === null) return null;
-      const offset = from - startsAt;
-      if (offset < 0 || buf.byteLength < offset + slot[2]) return null;
-      buf = buf.slice(offset, offset + slot[2]);
-      if (!buf || !buf.byteLength) return null;
-      audioCacheWrite(audioCacheName(idx.v), key, buf); // 后台写，不阻塞这次播放
-      return toAudioUrl(key, buf);
-    } catch (e) { return null; }
-  })().then((url) => {
-    AUDIO.loading.delete(key);
-    return url;
-  }).catch(() => {
-    AUDIO.loading.delete(key);
-    return null;
-  });
-  AUDIO.loading.set(key, task);
-  return task;
-}
-
-/* 内存里的 blob URL 只留最近 200 个，长时间使用不累积 */
-function toAudioUrl(key, buf) {
-  const url = URL.createObjectURL(new Blob([buf], { type: 'audio/mpeg' }));
-  AUDIO.urls.set(key, url);
-  if (AUDIO.urls.size > 200) {
-    const first = AUDIO.urls.keys().next();
-    if (!first.done) {
-      const oldUrl = AUDIO.urls.get(first.value);
-      try { URL.revokeObjectURL(oldUrl); } catch (e) { /* ignore */ }
-      AUDIO.urls.delete(first.value);
-    }
-  }
-  return url;
-}
-
 /* 渲染卡片时先把音频取到内存：点击时就不用等网络，play() 也不会丢用户手势 */
 function prefetchAudio(word) {
   const key = audioKey(word);
   if (!key) return;
   if (NEURAL.urls.has(key) || NEURAL.loading.has(key)) return;
   loadNeuralIndex().then((idx) => {
-    if (idx && idx.words && idx.words[key]) { loadNeuralUrl(key); return; }
-    if (!AUDIO.urls.has(key) && !AUDIO.loading.has(key)) loadAudioUrl(key);
+    if (idx && idx.words && idx.words[key]) loadNeuralUrl(key);
   }).catch(() => null);
 }
 
@@ -725,7 +571,7 @@ function playViaWebAudio(key, rate, loader) {
   const seq = AUDIO.seq;
   const ctx = audioContext();
   if (!ctx) return Promise.resolve({ ok: false, reason: 'unsupported' });
-  return (loader || loadAudioUrl)(key).then((url) => {
+  return (loader || loadNeuralUrl)(key).then((url) => {
     if (!url) return { ok: false, reason: 'no-file' };
     return fetch(url)
       .then((r) => r.arrayBuffer())
@@ -781,12 +627,14 @@ function startAudioEl(key, url, rate) {
   });
 }
 
+/* 播放某个词的音频文件：唯一的来源是神经语音包（audio-neural/）。
+   旧的离线分片包从未发布过，这里不再有第二条取音频的路径。 */
 function playAudioFile(word, rate) {
   const key = audioKey(word);
   if (!key) return Promise.resolve({ ok: false, reason: 'no-file' });
   const seq = ++AUDIO.seq;
-  const cached = AUDIO.urls.get(key);
-  const playback = cached ? startAudioEl(key, cached, rate) : loadAudioUrl(key).then((url) => {
+  const cached = NEURAL.urls.get(key);
+  const playback = cached ? startAudioEl(key, cached, rate) : loadNeuralUrl(key).then((url) => {
     if (seq !== AUDIO.seq) return { ok: false, reason: 'stale' };
     if (!url) return { ok: false, reason: 'no-file' };
     return startAudioEl(key, url, rate);
@@ -794,7 +642,7 @@ function playAudioFile(word, rate) {
   return playback.then((r) => {
     if (seq !== AUDIO.seq) return { ok: false, reason: 'stale' };
     if (r.ok || r.reason !== 'blocked') return r;
-    return playViaWebAudio(key, rate);
+    return playViaWebAudio(key, rate, loadNeuralUrl);
   });
 }
 
@@ -824,14 +672,13 @@ function hasNeuralKey(key) {
 }
 
 function hasPlayableAudio(word) {
-  return hasNeuralAudio(word) || hasOfflineAudio(word);
+  return hasNeuralAudio(word);
 }
 
-/* 取某个词的发音，超时返回 null；顺序与播放一致：神经语音优先，原离线包兜底 */
+/* 取某个词的发音，超时返回 null；与播放一致：只有神经语音包这一条路 */
 function loadPlayableUrlWithTimeout(key, ms) {
-  const loader = hasNeuralKey(key) ? loadNeuralUrl : loadAudioUrl;
   return Promise.race([
-    loader(key),
+    loadNeuralUrl(key),
     new Promise((resolve) => setTimeout(() => resolve(null), ms || 4000))
   ]);
 }
@@ -868,24 +715,6 @@ function loadNeuralUrl(key) {
   });
   NEURAL.loading.set(key, task);
   return task;
-}
-
-function playNeuralAudio(word, rate) {
-  const key = audioKey(word);
-  if (!key) return Promise.resolve({ ok: false, reason: 'no-file', source: 'neural' });
-  const seq = ++AUDIO.seq;
-  const cached = NEURAL.urls.get(key);
-  const playback = cached ? startAudioEl(key, cached, rate) : loadNeuralUrl(key).then((url) => {
-    if (seq !== AUDIO.seq) return { ok: false, reason: 'stale' };
-    if (!url) return { ok: false, reason: 'no-file' };
-    return startAudioEl(key, url, rate);
-  });
-  return playback.then((r) => {
-    const out = Object.assign({}, r, { source: 'neural' });
-    if (seq !== AUDIO.seq) return { ok: false, reason: 'stale', source: 'neural' };
-    if (r.ok || r.reason !== 'blocked') return out;
-    return playViaWebAudio(key, rate, loadNeuralUrl).then((w) => Object.assign({}, w, { source: 'neural' }));
-  });
 }
 
 /* 角色/趣味音色不用于英文朗读；白名单优先，再退到其它非角色音 */
@@ -961,19 +790,13 @@ function stopSpeaking() {
 async function speakWord(text, opts) {
   const o = opts || {};
   unlockAudio(); // 必须在点击的同步栈里，否则等完网络 Web Audio 也发不了声
-  // 1) 神经语音；2) 原离线包；3) 系统 TTS
-  const n = await playNeuralAudio(text, o.rate);
+  // 1) 神经语音；2) 系统 TTS
+  const n = await playAudioFile(text, o.rate);
   if (n.ok || n.reason === 'stale') return n;
+  // 音频被拦或浏览器不支持时不再叠一层 TTS，避免两个声音同时响
   if (n.reason === 'blocked' || n.reason === 'unsupported') {
     if (!o.auto) reportVoiceFailure(n.reason);
     return n;
-  }
-  const r = await playAudioFile(text);
-  if (r.ok || r.reason === 'stale') return r;
-  // 音频被拦或浏览器不支持时不再叠一层 TTS，避免两个声音同时响
-  if (r.reason === 'blocked' || r.reason === 'unsupported') {
-    if (!o.auto) reportVoiceFailure(r.reason);
-    return r;
   }
   const t = await speakWithTTS(text, opts);
   if (!t.ok && !o.auto) reportVoiceFailure(t.reason);
@@ -1829,8 +1652,8 @@ function planAudioWords() {
   return plan.length ? plan : library();
 }
 
-function planHasOfflineAudio() {
-  if (!FEATURES.listenDictation || !(AUDIO.index || NEURAL.index)) return false;
+function planHasNeuralAudio() {
+  if (!FEATURES.listenDictation || !NEURAL.index) return false;
   return planAudioWords().some(hasPlayableAudio);
 }
 
@@ -1838,7 +1661,7 @@ function syncListenAvailability() {
   const btn = $('directionSeg') && $('directionSeg').querySelector('button[data-dir="listen"]');
   const note = $('directionNote');
   const spellOn = settings.includeSpell !== false;
-  const canListen = spellOn && planHasOfflineAudio();
+  const canListen = spellOn && planHasNeuralAudio();
   if (btn) btn.disabled = !canListen;
   if (note) {
     note.hidden = canListen;
@@ -3408,7 +3231,7 @@ function applyListenEntry(card) {
   const s = session;
   const key = audioKey(card.word.word);
   if (!key || !hasPlayableAudio(card.word)) { handleListenFailure(card, 'no-file'); return; }
-  if (NEURAL.urls.has(key) || AUDIO.urls.has(key)) return;
+  if (NEURAL.urls.has(key)) return;
   // 进入卡片先预取当前词的发音，最多等 5 秒；失败只降级，不阻塞答题
   loadPlayableUrlWithTimeout(key, 5000).then((url) => {
     if (!url && session === s && currentCard() === card && cardStage(card) === 'listen' && !card.audioPlayed) {
@@ -3465,10 +3288,8 @@ async function playListenAudio(card) {
   const s = session;
   card.audioPlayed = true;
   unlockAudio();
-  const key = audioKey(card.word.word);
-  // 只听音频文件，不退到 TTS：神经语音优先，原离线包兜底
-  let res = await playNeuralAudio(card.word.word, settings.listenRate);
-  if (!res.ok && res.reason !== 'stale') res = await playAudioFile(card.word.word, settings.listenRate);
+  // 只听音频文件，不退到 TTS：只有神经语音包这一条路
+  const res = await playAudioFile(card.word.word, settings.listenRate);
   if (session !== s || currentCard() !== card || cardStage(card) !== 'listen') return; // 播放期间已切题/换队列
   if (res.ok) {
     if (card.listenFailed) {
@@ -3481,7 +3302,6 @@ async function playListenAudio(card) {
     }
     return;
   }
-  if (res.reason === 'decode' && res.source !== 'neural') markAudioBroken(key);
   handleListenFailure(card, res.reason);
 }
 
@@ -5112,13 +4932,8 @@ async function clearAllLocalData() {
       }
       keys.forEach((k) => localStorage.removeItem(k));
     } catch (e) { /* ignore */ }
-    AUDIO_BROKEN.clear();
     stopAudioFile(); // 先停播：revoke 正在播的 URL 会触发 onerror，被误记成 decode 失败
-    AUDIO.urls.forEach((u) => { try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ } });
-    AUDIO.urls.clear();
-    AUDIO.loading.clear();
     AUDIO.els.clear();
-    AUDIO.index = null;
     // 神经语音的 blob URL 同样要作废：它对应的 mp3 就在下面要删的外壳缓存里
     NEURAL.urls.forEach((u) => { try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ } });
     NEURAL.urls.clear();
@@ -5221,7 +5036,7 @@ function bindEvents() {
       toast('请先开启「练习含拼写」');
       return;
     }
-    if (b.dataset.dir === 'listen' && !planHasOfflineAudio()) {
+    if (b.dataset.dir === 'listen' && !planHasNeuralAudio()) {
       toast('当前队列没有可播放的离线发音，听音拼写不可用');
       return;
     }

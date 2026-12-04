@@ -144,6 +144,11 @@ function extractConstLine(src, name) {
   const m = new RegExp('^const ' + name + ' = .*$', 'm').exec(src)
   return m ? m[0] : ''
 }
+// Multi-line top-level const objects (state holders such as AUDIO / NEURAL).
+function extractTopConst(src, name) {
+  const m = new RegExp('^const ' + name + ' = \\{[\\s\\S]*?^\\}', 'm').exec(src)
+  return m ? m[0] : null
+}
 
 if (process.argv.includes('--serve')) {
   let host
@@ -408,6 +413,74 @@ if (process.argv.includes('--serve')) {
     assert.match(app, /path\.includes\('\/audio-neural\/'\)/)
     // 启动与导入都不再请求不存在的 audio/index.json
     assert.doesNotMatch(app, /loadAudioIndex\(\), loadNeuralIndex\(\)/)
+  })
+
+  test('the legacy offline pack request path is gone from the app', () => {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    // 旧分片包从未入库：请求路径与整套取包函数都不能再出现
+    assert.doesNotMatch(app, /['"]\.\/audio\/index\.json['"]/, 'the legacy pack index must not be requested')
+    assert.doesNotMatch(
+      app,
+      /loadAudioIndex|loadAudioUrl|hasOfflineAudio|audioCacheRead|audioCacheWrite|audioCacheUrl|pruneAudioCaches|toAudioUrl|markAudioBroken|audioBrokenKey|AUDIO_BROKEN/,
+      'the legacy pack helpers must be removed',
+    )
+    // 遗留缓存仍要统计得到、清得掉：前缀与 /audio/ 匹配都得留着
+    assert.match(app, /AUDIO_CACHE_PREFIX = 'wtp-audio-v'/)
+    assert.match(app, /path\.includes\('\/audio\/'\)/)
+  })
+
+  test('every AUDIO field the app reads is actually defined', () => {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const def = extractTopConst(app, 'AUDIO')
+    assert.ok(def, 'the AUDIO state object must exist')
+    const defined = new Set([...def.matchAll(/^ {2}([A-Za-z_$][\w$]*)\s*:/gm)].map((m) => m[1]))
+    const used = new Set([...app.matchAll(/\bAUDIO\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]))
+    assert.ok(used.size > 0, 'the app must read some AUDIO field')
+    // 删字段忘了删引用，运行期就会 TypeError；这条断言挡住这种半成品
+    for (const field of used) assert.ok(defined.has(field), 'AUDIO.' + field + ' is read but never defined')
+  })
+
+  test('prefetching and playing a word without a neural mp3 never hits the legacy pack', async () => {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const index = JSON.parse(readFileSync(new URL('audio-neural/index.json', SITE), 'utf8'))
+    // 神经包里确实缺这三个词：它们的手动朗读要落到系统 TTS
+    for (const word of ['antiviral', 'supersonic', 'telecommunication']) {
+      assert.equal(index.words[word], undefined, word + ' is expected to have no neural mp3')
+    }
+    const requests = []
+    const fetchStub = async (url) => {
+      requests.push(String(url))
+      if (String(url).includes('audio-neural/index.json')) return { ok: true, json: async () => index }
+      if (String(url).includes('.mp3')) return { ok: true, arrayBuffer: async () => new ArrayBuffer(8) }
+      return { ok: false, status: 404 }
+    }
+    const sandbox = { fetch: fetchStub, URL, Blob, console }
+    vm.createContext(sandbox)
+    vm.runInContext([
+      extractConstLine(app, 'normalizeEnglish'),
+      extractTopConst(app, 'AUDIO'),
+      extractTopConst(app, 'NEURAL'),
+      extractTopFunction(app, 'audioKey'),
+      extractTopFunction(app, 'loadNeuralIndex'),
+      extractTopFunction(app, 'loadNeuralUrl'),
+      extractTopFunction(app, 'prefetchAudio'),
+      extractTopFunction(app, 'playAudioFile'),
+      'this.prefetchAudio = prefetchAudio; this.playAudioFile = playAudioFile;',
+    ].filter(Boolean).join('\n'), sandbox)
+    // 有 mp3 的词：只请求神经索引与神经 mp3
+    sandbox.prefetchAudio('able')
+    await new Promise((r) => setTimeout(r, 30))
+    // 没有 mp3 的词：不再发任何 404
+    sandbox.prefetchAudio('antiviral')
+    await new Promise((r) => setTimeout(r, 30))
+    const res = await sandbox.playAudioFile('antiviral')
+    assert.equal(res.ok, false)
+    assert.equal(res.reason, 'no-file')
+    assert.deepEqual(
+      requests.filter((u) => !u.includes('audio-neural/')),
+      [],
+      'only the neural pack may be requested',
+    )
   })
 
   test('clearing all local data really removes the shell cache and the neural urls', () => {

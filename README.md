@@ -43,7 +43,7 @@ dsh plugin --profile web add github:lllvernan-blip/word-desk-dsh-plugin
 以下为 `git archive` 打包与解包的实测值（安装时需要先从 GitHub 下载，下载耗时取决于网络）：
 
 - 打包下载约 **13.8 MB**（gzip 压缩后；未压缩 tar 为 18.8 MB）；解包后 **16.2 MB**、**3,430 个文件**。
-- 其中 `assets/wd/` 占 3,420 个文件、16.1 MB，包括 3,400 个单词发音 MP3（合计 14.3 MB）。
+- 其中 `assets/wd/` 占 3,419 个文件、15.4 MB，包括 3,400 个单词发音 MP3（合计 13.6 MB）。
 - 本机解包耗时不到 1 秒（两次实测 0.28 秒、0.37 秒；不含下载与 pnpm 解析依赖）。
 
 ## 启用与刷新
@@ -103,7 +103,7 @@ DSH 0.2.2-rc.5 及以上可以在应用内改这两个值，不用碰 patch 文�
 | `lib/index.js` | Host 半：注册 `/wd` 静态路由、一次性令牌桥接、调用 LLM |
 | `lib/client.js` | Client 半（预构建）：注册侧栏页签 / 顶栏入口 / 左侧栏页面 / 插件页的 provider、model 配置 |
 | `locale/`、`icon.svg` | DSH 读取的插件显示名、描述与图标 |
-| `assets/wd/` | Word Desk 静态站点与单词音频（3,420 个文件，约 16.1 MB） |
+| `assets/wd/` | Word Desk 静态站点与单词音频（3,419 个文件，约 15.4 MB） |
 | `cordis.patch.yml` | bundle patch：插入 `word-desk-bridge` 并带默认 provider/model |
 | `package.json` | `dsh` 字段声明 bundle 与 client |
 
@@ -111,7 +111,7 @@ DSH 0.2.2-rc.5 及以上可以在应用内改这两个值，不用碰 patch 文�
 
 - 目前仅在**桌面端**验证通过。
 - 面向 DSH **0.2.2-rc.5**；peer 依赖 `@deepseek-ai/dsh-llm` 要求 `>=0.2.2-rc.5 <0.3.0`（并标记为 optional）。
-- `assets/wd/` 体积较大（约 16.1 MB，其中 3,400 个发音 MP3 约 14.3 MB），首次安装 / 克隆会比纯代码插件慢。
+- `assets/wd/` 体积较大（约 15.4 MB，其中 3,400 个发音 MP3 约 13.6 MB），首次安装 / 克隆会比纯代码插件慢。
 
 ## 开发
 

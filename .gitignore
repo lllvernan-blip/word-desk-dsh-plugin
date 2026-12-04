@@ -15,3 +15,7 @@ dist/
 .cache/
 coverage/
 *.tsbuildinfo
+
+# Local-only scaffolding (recording scripts, generated failure log)
+.demo-video/
+assets/wd/audio-neural/failures.json
