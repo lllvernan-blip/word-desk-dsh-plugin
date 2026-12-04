@@ -2658,6 +2658,7 @@ html.edge-near::-webkit-scrollbar-thumb:hover { background-color: color-mix(in s
 html.is-embedded .views,
 html.is-embedded .view-practice,
 html.is-embedded body.is-session .view-practice,
-html.is-embedded body.is-session .train-sheet {
+html.is-embedded body.is-session .train-sheet,
+html.is-embedded .topbar-inner {
   max-width: none;
 }
