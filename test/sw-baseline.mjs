@@ -128,6 +128,23 @@ function createWorker() {
   return { handlers, state, fetch }
 }
 
+// Pull a real shipped function out of a browser bundle so tests exercise the
+// actual code, not a re-implementation. Top-level (column 0) declarations end
+// at the first column-0 closing brace; nested ones end at their own indent.
+function extractTopFunction(src, name) {
+  const m = new RegExp('^function ' + name + '\\([\\s\\S]*?^\\}', 'm').exec(src)
+  return m ? m[0] : null
+}
+function extractIndentedFunction(src, name, indent) {
+  const pad = ' '.repeat(indent)
+  const m = new RegExp('^' + pad + 'function ' + name + '\\([\\s\\S]*?^' + pad + '\\}', 'm').exec(src)
+  return m ? m[0] : null
+}
+function extractConstLine(src, name) {
+  const m = new RegExp('^const ' + name + ' = .*$', 'm').exec(src)
+  return m ? m[0] : ''
+}
+
 if (process.argv.includes('--serve')) {
   let host
   let retried = false
@@ -451,5 +468,54 @@ if (process.argv.includes('--serve')) {
     // declared as an optional peer.
     assert.ok(manifest.peerDependencies['@deepseek-ai/schemastery'])
     assert.equal(manifest.peerDependenciesMeta?.['@deepseek-ai/schemastery'], undefined)
+  })
+
+  // --- Fix 1: scene prompts must survive the 4000-char per-message cap ---
+  function scenePromptSandbox() {
+    const sceneSrc = readFileSync(new URL('scene.js', SITE), 'utf8')
+    const clientSrc = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+    const parts = [
+      extractConstLine(sceneSrc, 'PROMPT_USER_BUDGET'),
+      extractTopFunction(sceneSrc, 'fitScenesToBudget') || '',
+      extractTopFunction(sceneSrc, 'groupUserMessage') || '',
+      extractTopFunction(sceneSrc, 'organizeUserMessage') || '',
+      extractIndentedFunction(clientSrc, 'cleanMessages', 4) || '',
+    ].join('\n')
+    const sandbox = {}
+    vm.runInNewContext(parts + '\nthis.groupUserMessage=groupUserMessage;this.organizeUserMessage=typeof organizeUserMessage==="function"?organizeUserMessage:null;this.cleanMessages=cleanMessages;', sandbox)
+    return sandbox
+  }
+  function matureScenes(n) {
+    return Array.from({ length: n }, (_, i) => ({
+      id: 'sc-' + i.toString(36) + 'abcdefghij',
+      title: '场景' + i,
+      desc: '日常生活中的一个场景',
+      words: ['able', 'ability', 'abandon', 'absorb', 'accept', 'access', 'accident', 'account', 'achieve', 'acquire', 'adapt', 'admit'],
+    }))
+  }
+
+  test('grouping a mature scene library still sends every new word within the message cap', () => {
+    const sb = scenePromptSandbox()
+    const existing = matureScenes(30)
+    const newWords = [{ word: 'unhappy', zh: '不快乐的；不幸的' }, { word: 'rewrite', zh: '重写；改写' }]
+    const userText = sb.groupUserMessage(existing, newWords)
+    const cleaned = sb.cleanMessages([{ role: 'system', text: 'S' }, { role: 'user', text: userText }])
+    const sent = cleaned.find((m) => m.role === 'user').text
+    assert.ok(sent.includes('unhappy'), 'the new word must survive transport truncation')
+    assert.ok(sent.includes('rewrite'), 'every new word must survive, not just the first')
+    assert.ok(sent.length <= 4000, 'the user message must fit the per-message cap')
+    assert.ok(sent.length < JSON.stringify(existing).length, 'the existing-scene list must be trimmed to make room')
+  })
+
+  test('organizing keeps the movable words complete and trims anchors to fit', () => {
+    const sb = scenePromptSandbox()
+    assert.equal(typeof sb.organizeUserMessage, 'function', 'organize payload must be budgeted too')
+    const anchors = matureScenes(30)
+    const movable = [{ id: 'sc-empty', title: '待整理', words: ['unhappy', 'rewrite', 'comfortable'] }]
+    const userText = sb.organizeUserMessage(anchors, movable)
+    const cleaned = sb.cleanMessages([{ role: 'user', text: userText }])
+    const sent = cleaned.find((m) => m.role === 'user').text
+    for (const w of ['unhappy', 'rewrite', 'comfortable']) assert.ok(sent.includes(w), 'movable word ' + w + ' must survive')
+    assert.ok(sent.length <= 4000)
   })
 }
