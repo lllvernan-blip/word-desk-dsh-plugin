@@ -2149,7 +2149,8 @@ function renderWrongTrend() {
     $('wrongChart').innerHTML = `<div class="chart-empty">当前 ${known[known.length - 1]} 个错题</div>`;
     return;
   }
-  const W = 340, H = 120, L = 26, R = 10, T = 12, B = 20;
+  // 顶部空出一条标签带：「当前 N 个」写在带里，曲线的最高点也只到 T，两者不会再压在一起
+  const W = 340, H = 120, L = 26, R = 10, T = 26, B = 20;
   const max = Math.max(2, ...vals.filter((v) => v != null));
   const n = keys.length;
   const x = (i) => L + (n <= 1 ? 0 : (i / (n - 1)) * (W - L - R));
@@ -2167,7 +2168,7 @@ function renderWrongTrend() {
     <line x1="${L}" y1="${T}" x2="${L}" y2="${H - B}" style="stroke:var(--line)"/>
     <path d="${path.trim()}" fill="none" style="stroke:var(--rose)" stroke-width="1.8" stroke-linejoin="round"/>
     ${dots}
-    <text x="${W - R}" y="${T + 4}" font-size="9" style="fill:var(--muted)" text-anchor="end">当前 ${last} 个</text>
+    <text x="${W - R}" y="${T - 10}" font-size="9" style="fill:var(--muted)" text-anchor="end">当前 ${last} 个</text>
     <text x="${L}" y="${H - 5}" font-size="9" style="fill:var(--muted)">${keys[0].slice(5).replace('-', '/')}</text>
     <text x="${W - R}" y="${H - 5}" font-size="9" style="fill:var(--muted)" text-anchor="end">今天</text>`;
   $('wrongChart').innerHTML = svgFrame(W, H, L, T, inner);
