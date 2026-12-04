@@ -20,6 +20,7 @@ Word Desk 是 DeepSeek Harness（DSH）的背单词 + 场景对话插件：在 D
    - macOS：在访达里按住 **Option** 右键点这个 tgz →「拷贝 … 为路径名」，再粘贴。
    - Windows 示例：`C:\Users\你的名字\Downloads\word-desk-dsh-plugin-0.1.0.tgz`
    - macOS 示例：`/Users/你的名字/Downloads/word-desk-dsh-plugin-0.1.0.tgz`
+   - 如果粘贴后提示路径不存在，先把 tgz 放到 `D:\WordDesk\` 这类简单路径（不要带引号）再复制一次。
 4. 点「安装」→ 完成后点「立即启用」。若界面提示重启或刷新，按提示做一次。
 
 如果插件列表里已经有一个异常或旧版的 Word Desk，先把它移除，再按上面步骤安装 tgz；不要和 GitHub 安装混用。
