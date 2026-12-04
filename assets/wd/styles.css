@@ -2662,3 +2662,12 @@ html.is-embedded body.is-session .train-sheet,
 html.is-embedded .topbar-inner {
   max-width: none;
 }
+
+/* 练习态（body.is-session）把 .views 切成 flex 列后，带 `margin: 0 auto`
+   的 .view-practice / .train-sheet 会变成 flex 项：auto 外边距取消拉伸，
+   宽度退化成内容宽度（约一屏手机宽）再居中，于是宽面板里只剩一条窄卡。
+   显式给满宽，让这两层继续跟着宿主宽度走。窄面板下同样铺满可用宽度。 */
+html.is-embedded .view-practice,
+html.is-embedded .train-sheet {
+  width: 100%;
+}
