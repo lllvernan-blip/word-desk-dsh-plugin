@@ -299,6 +299,20 @@ const DB = (() => {
       return Object.keys(data).map((k) => data[k]);
     },
     /**
+     * 严格读取整表：IDB 读失败必须抛出，绝不能像 all() 那样退回 localStorage。
+     * 主状态（kv/userWords/srs）用它，避免把一次读取失败当成「空库」，随后整对象
+     * 回写覆盖掉磁盘上的历史进度。LS 模式（db==null）是合法降级，仍读 LS。
+     */
+    async allStrict(store) {
+      if (db) {
+        return (await txRun(store, 'readonly', (s) => s.getAll())) || [];
+      }
+      const data = lsRead(store);
+      if (!data) return [];
+      if (Array.isArray(data)) return data;
+      return Object.keys(data).map((k) => data[k]);
+    },
+    /**
      * 严格读取单条记录：IDB 读失败必须抛出，不能像 all() 那样退回 localStorage。
      * 场景库用它区分「没有这条记录」和「这次没读出来」，后者绝不能当成空库。
      */
@@ -1495,7 +1509,7 @@ function saveStats() { saveKV('stats', stats); saveKV('daily', daily); }
 
 async function loadState() {
   await DB.init();
-  const kvRows = await DB.all('kv');
+  const kvRows = await DB.allStrict('kv');
   const kv = {};
   kvRows.forEach((r) => { kv[r.key] = r.value; });
   if (kv.settings) settings = sanitizeBackupSettings(kv.settings);
@@ -1534,11 +1548,11 @@ async function loadState() {
       count: remoteWords.length
     };
   }
-  userWords = (await DB.all('userWords')).map((w) => makeWord(w, 'user')).filter(Boolean);
+  userWords = (await DB.allStrict('userWords')).map((w) => makeWord(w, 'user')).filter(Boolean);
   pasteList = kv.pasteList && Array.isArray(kv.pasteList.words) && kv.pasteList.words.length
     ? { words: kv.pasteList.words.slice(), createdAt: kv.pasteList.createdAt || Date.now() }
     : null;
-  const srsRows = await DB.all('srs');
+  const srsRows = await DB.allStrict('srs');
   srsMap = Object.create(null);
   srsRows.forEach((r) => { if (r && r.word) srsMap[r.word] = r; });
   events = ((await DB.all('events')) || []).sort((a, b) => (a.ts || 0) - (b.ts || 0)).slice(-CONFIG.maxEvents);

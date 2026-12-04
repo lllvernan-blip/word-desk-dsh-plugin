@@ -617,4 +617,67 @@ if (process.argv.includes('--serve')) {
     const ask = extractTopFunction(scene, 'askStructured')
     assert.ok(ask && /isAutoRetryable\(/.test(ask), 'askStructured must use the narrowed predicate')
   })
+
+  // --- Fix 6: a failed main-state read must not be treated as an empty store ---
+  function fakeIDB(readFails) {
+    const dbObj = {
+      objectStoreNames: { contains: () => true },
+      createObjectStore() {},
+      transaction() {
+        const t = { error: null, oncomplete: null, onabort: null, onerror: null }
+        t.objectStore = () => ({
+          getAll() {
+            const req = { result: undefined, onsuccess: null, onerror: null }
+            queueMicrotask(() => {
+              if (readFails) { t.error = new Error('read failed'); if (t.onabort) t.onabort() }
+              else { req.result = []; if (req.onsuccess) req.onsuccess(); if (t.oncomplete) t.oncomplete() }
+            })
+            return req
+          },
+        })
+        return t
+      },
+    }
+    return {
+      open() {
+        const req = { result: undefined, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null }
+        queueMicrotask(() => { req.result = dbObj; if (req.onsuccess) req.onsuccess() })
+        return req
+      },
+    }
+  }
+  function loadDB(readFails) {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const m = /^const DB = \(\(\) => \{[\s\S]*?^\}\)\(\);/m.exec(app)
+    assert.ok(m, 'DB module must be extractable')
+    const sb = {
+      LS_PREFIX: 'wtp.ls.', DB_NAME: 'wtp.db.v3', CONFIG: { maxEvents: 1200 },
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      indexedDB: fakeIDB(readFails),
+      setTimeout, clearTimeout, queueMicrotask,
+    }
+    vm.runInNewContext(m[0] + '\nthis.DB=DB;', sb)
+    return sb.DB
+  }
+
+  test('DB.allStrict rejects on a failed IDB read instead of falling back to empty', async () => {
+    const db = loadDB(true)
+    await db.init()
+    assert.equal(db.mode.current, 'idb')
+    // The legacy all() silently falls back to localStorage (empty here) ...
+    assert.deepEqual([...(await db.all('kv'))], [])
+    // ... but a strict read must surface the failure so loadState can abort.
+    assert.equal(typeof db.allStrict, 'function', 'allStrict must exist')
+    await assert.rejects(() => db.allStrict('kv'))
+  })
+
+  test('loadState reads main state strictly so a failed read cannot overwrite history', () => {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const load = extractTopFunction(app, 'loadState')
+    assert.ok(load, 'loadState must be extractable')
+    assert.match(load, /DB\.allStrict\('kv'\)/)
+    assert.match(load, /DB\.allStrict\('userWords'\)/)
+    assert.match(load, /DB\.allStrict\('srs'\)/)
+    assert.doesNotMatch(load, /DB\.all\('(kv|userWords|srs)'\)/, 'loadState must not use the lossy fallback for core state')
+  })
 }
