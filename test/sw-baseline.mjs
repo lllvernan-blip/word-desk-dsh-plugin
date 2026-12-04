@@ -557,4 +557,13 @@ if (process.argv.includes('--serve')) {
     assert.equal(sb.isAudioUrl(base + 'audio/w/able'), true, 'legacy per-word cache (no extension) is still audio')
     assert.equal(sb.isAudioUrl(base + 'content/examples.json'), false)
   })
+
+  // --- Fix 4: privacy copy must disclose model transmission ---
+  test('privacy copy discloses that dialogue is sent to the DSH model provider', () => {
+    const html = readFileSync(new URL('index.html', SITE), 'utf8')
+    assert.match(html, /是否上传[\s\S]{0,500}模型/, 'the upload paragraph must mention the model service')
+    assert.doesNotMatch(html, /数据只存这台设备/, 'no unconditional "all data stays on this device" claim')
+    const scene = readFileSync(new URL('scene.js', SITE), 'utf8')
+    assert.match(scene, /scene-layer-note">[^<]*模型/, 'the chat layer note must mention the model')
+  })
 }

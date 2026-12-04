@@ -3010,7 +3010,7 @@ function ensureLayer() {
       <div class="scene-layer-head">
         <button class="btn ghost tiny" type="button" data-scene="layer-back">← 返回</button>
         <span class="scene-layer-title" data-scene-layer-title>场景对话</span>
-        <span class="scene-layer-note">对话只保存在本机</span>
+        <span class="scene-layer-note">记录存本机 · 回复由 DSH 模型生成</span>
       </div>
       <div class="scene-layer-body" data-scene-layer-body></div>
     </div>

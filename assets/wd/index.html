@@ -481,13 +481,13 @@
       <h3 id="onboardTitle">第一次用？三步就能开始</h3>
     </div>
     <div class="onboard-body">
-      <p class="onboard-lead">这不是词典，而是「选词 → 拆解 / 猜义 → 验证 → 拼写」的练习。词来自本机词库，不上传。</p>
+      <p class="onboard-lead">这不是词典，而是「选词 → 拆解 / 猜义 → 验证 → 拼写」的练习。练习词库在本机；场景对话会调用 DSH 的模型生成回复。</p>
       <ol class="onboard-steps">
         <li><b>选词</b>：按前缀 / 后缀 / 词根筛选，或直接用全库；上方会显示命中多少词。</li>
         <li><b>练习</b>：每轮按四阶段走，先看词缀，再猜义，验证后拼写。</li>
         <li><b>复习</b>：练过的词按记忆曲线回来复习；进度页可导出本地备份。</li>
       </ol>
-      <p class="hint-line">数据只存这台设备；清除站点数据会丢失，重要进度请导出备份。</p>
+      <p class="hint-line">进度与对话记录存本机（对话内容会发给 DSH 模型服务）；清除站点数据会丢失，重要进度请导出备份。</p>
     </div>
     <div class="form-actions">
       <button class="btn ghost" id="onboardSkip" type="button">跳过</button>
@@ -505,7 +505,7 @@
     <div class="privacy-body">
       <p><b>存什么：</b>复习进度（SRS）、错题本、每日统计、自建词、屏蔽词、设置，以及本机埋点事件。</p>
       <p><b>存哪里：</b>只在这台设备的浏览器里（IndexedDB / localStorage）。没启用 IndexedDB 时会临时存 localStorage。</p>
-      <p><b>是否上传：</b>默认不上传。只有你在「上报设置」里填写端点并打开开关，事件才会 POST 到该地址。</p>
+      <p><b>是否上传：</b>学习进度、错题与对话记录只保存在本机，默认不上传。但「场景对话 / 讲解 / 换说法 / 自动归并」会把对话内容发送给 DSH 配置的模型服务（provider/model）用于生成回复，这部分内容会经过模型服务。本机埋点默认不上传，只有你在「上报设置」里填写端点并打开开关，事件才会 POST 到该地址。</p>
       <p><b>怎么删：</b>下方「清除本机全部数据」，或在浏览器设置里清除本站点数据；清除后进度不可恢复，内置词库仍在。离线外壳、词库内容与已缓存的发音也会一并删除，之后首次打开需要联网重新缓存。</p>
       <p><b>备份：</b>进度页「导出本地备份」生成一个 JSON 文件，换设备时用「从备份恢复」。</p>
       <p><b>埋点：</b>只记录打开、开局、导入等关键事件，最多保留 <span id="privacyMaxEvents">1200</span> 条；匿名，无账号或设备标识。</p>
@@ -520,7 +520,7 @@
 
 
   <footer class="footer">
-    <span>数据只存这台设备，清除站点数据会丢失；进度页可导出本地备份。</span>
+    <span>进度与对话记录存本机，清除站点数据会丢失；对话内容会发给 DSH 模型服务。进度页可导出本地备份。</span>
     <span id="offlineNote"></span>
     <button class="footer-link" id="privacyOpenBtn" type="button">数据与隐私</button>
     <span class="app-version" id="appVersion"></span>
