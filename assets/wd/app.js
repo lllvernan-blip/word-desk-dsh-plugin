@@ -314,6 +314,8 @@ const DB = (() => {
       return row ? row.value : null;
     },
     async put(store, val) {
+      // 只读镜像（另一个实例持有写租约）不落盘，避免整对象覆盖。
+      if (!ensureWriter()) return;
       // db 存在就只写 IDB：失败重试一次，仍失败抛出由上层提示，绝不降级写 LS
       if (db) {
         return idbWrite(() => txRun(store, 'readwrite', (s) => s.put(val)));
@@ -331,6 +333,7 @@ const DB = (() => {
       lsWriteOrThrow(store, obj);
     },
     async del(store, key) {
+      if (!ensureWriter()) return;
       if (db) {
         return idbWrite(() => txRun(store, 'readwrite', (s) => s.delete(key)));
       }
@@ -340,6 +343,7 @@ const DB = (() => {
       else { delete data[key]; lsWriteOrThrow(store, data); }
     },
     async clear(store) {
+      if (!ensureWriter()) return;
       if (db) {
         return idbWrite(() => txRun(store, 'readwrite', (s) => s.clear()));
       }
@@ -1340,6 +1344,54 @@ function filtersActive() {
 }
 
 /* ---------- 持久化 ---------- */
+/* 单写者租约：同一来源下可能同时打开多个 Word Desk（右侧栏多页签 / 整页 / 多窗口），
+   它们共享同一份 IndexedDB / localStorage。错题、统计、场景库都是整对象写入，若每个
+   实例各拿启动时的旧快照覆盖，就会吞掉对方刚写的数据。这里用 localStorage 租约保证
+   任一时刻只有一个实例可写，其余只浏览；持有者关闭或租约过期后其它实例可接管，接管时
+   先从磁盘重载，避免拿旧快照继续写。 */
+const WRITER_LEASE_KEY = LS_PREFIX + 'writer';
+const WRITER_LEASE_STALE_MS = 20000;
+const INSTANCE_ID = uid();
+let writerActive = null;   // null=尚未判定, true=本实例可写, false=只读镜像
+let pendingReload = false; // 刚接管写权，需要先重载磁盘状态
+let writerNoticeShown = false;
+function leaseDecision(lease, now, id, staleMs) {
+  if (!lease || typeof lease !== 'object') return 'claim';
+  if (lease.id === id) return 'claim';
+  const at = Number(lease.at);
+  if (!(at > 0) || now - at > staleMs) return 'claim';
+  return 'yield';
+}
+function readWriterLease() {
+  try { return JSON.parse(localStorage.getItem(WRITER_LEASE_KEY) || 'null'); } catch (e) { return null; }
+}
+function showWriterNotice() {
+  if (writerNoticeShown) return;
+  writerNoticeShown = true;
+  try { toast('Word Desk 已在另一个面板或窗口打开，此处仅浏览；请在主面板练习以保存进度。'); } catch (e) { /* ignore */ }
+}
+function ensureWriter() {
+  const now = Date.now();
+  if (leaseDecision(readWriterLease(), now, INSTANCE_ID, WRITER_LEASE_STALE_MS) === 'yield') {
+    writerActive = false;
+    showWriterNotice();
+    return false;
+  }
+  try {
+    localStorage.setItem(WRITER_LEASE_KEY, JSON.stringify({ id: INSTANCE_ID, at: now }));
+    const after = readWriterLease();
+    if (after && after.id && after.id !== INSTANCE_ID) { writerActive = false; showWriterNotice(); return false; }
+  } catch (e) { /* 隐私模式禁写 localStorage：无法协调，退回允许写 */ }
+  if (writerActive === false) pendingReload = true;
+  writerActive = true;
+  return true;
+}
+function releaseWriterLease() {
+  try {
+    const lease = readWriterLease();
+    if (lease && lease.id === INSTANCE_ID) localStorage.removeItem(WRITER_LEASE_KEY);
+  } catch (e) { /* ignore */ }
+}
 const pendingKV = {};
 let kvTimer = null;
 /* 写失败提示：3 秒内只报一次，避免一批写失败刷屏 */
@@ -1376,6 +1428,14 @@ function toastSaveFail(keys, error) {
 async function flushKV() {
   clearTimeout(kvTimer);
   kvTimer = null;
+  // 只读镜像不落盘；刚接管写权时先重载磁盘，丢掉镜像期间的旧快照，避免覆盖他人数据。
+  if (!ensureWriter()) return false;
+  if (pendingReload) {
+    pendingReload = false;
+    try { await loadState(); } catch (e) { /* 重载失败保留现状，下次再试 */ }
+    Object.keys(pendingKV).forEach((k) => delete pendingKV[k]);
+    return true;
+  }
   const keys = Object.keys(pendingKV);
   if (!keys.length) return flushPendingSrs();
   const batch = {};
@@ -1415,6 +1475,7 @@ function saveKV(key, value) {
 const pendingSrs = new Set();
 async function saveSrs(record) {
   const key = record && record.word;
+  if (!ensureWriter()) return false;
   try {
     await DB.put('srs', record);
     if (key) pendingSrs.delete(key);
@@ -5073,7 +5134,7 @@ function bindEvents() {
       }
     } catch (e) { /* 场景模块不可用时不影响主页面保存 */ }
   }
-  window.addEventListener('pagehide', () => { flushSceneDraft(); clearPlayingState(); flushKV(); });
+  window.addEventListener('pagehide', () => { flushSceneDraft(); clearPlayingState(); flushKV(); releaseWriterLease(); });
   // 关页前仍有待写数据或场景处于暂存/未保存状态时，给出一次明确提示，
   // 避免用户以为已经保存而静默丢掉这一轮对话和草稿。
   window.addEventListener('beforeunload', (event) => {

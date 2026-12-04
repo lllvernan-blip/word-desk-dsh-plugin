@@ -132,7 +132,7 @@ function createWorker() {
 // actual code, not a re-implementation. Top-level (column 0) declarations end
 // at the first column-0 closing brace; nested ones end at their own indent.
 function extractTopFunction(src, name) {
-  const m = new RegExp('^function ' + name + '\\([\\s\\S]*?^\\}', 'm').exec(src)
+  const m = new RegExp('^(?:async )?function ' + name + '\\([\\s\\S]*?^\\}', 'm').exec(src)
   return m ? m[0] : null
 }
 function extractIndentedFunction(src, name, indent) {
@@ -517,5 +517,30 @@ if (process.argv.includes('--serve')) {
     const sent = cleaned.find((m) => m.role === 'user').text
     for (const w of ['unhappy', 'rewrite', 'comfortable']) assert.ok(sent.includes(w), 'movable word ' + w + ' must survive')
     assert.ok(sent.length <= 4000)
+  })
+
+  // --- Fix 2: only one live instance may write the shared whole-object keys ---
+  test('writer lease yields to a fresh foreign lease, claims own/stale/absent', () => {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const fn = extractTopFunction(app, 'leaseDecision')
+    assert.ok(fn, 'leaseDecision must exist')
+    const sb = {}
+    vm.runInNewContext(fn + '\nthis.leaseDecision=leaseDecision;', sb)
+    const now = 1000000, id = 'me', stale = 20000
+    assert.equal(sb.leaseDecision(null, now, id, stale), 'claim')
+    assert.equal(sb.leaseDecision({ id: 'me', at: now }, now, id, stale), 'claim')
+    assert.equal(sb.leaseDecision({ id: 'other', at: now - 1000 }, now, id, stale), 'yield')
+    assert.equal(sb.leaseDecision({ id: 'other', at: now - 30000 }, now, id, stale), 'claim')
+    assert.equal(sb.leaseDecision({ id: 'other', at: 0 }, now, id, stale), 'claim')
+  })
+
+  test('shared KV and SRS writes consult the writer lease before touching disk', () => {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    assert.match(app, /WRITER_LEASE_KEY/)
+    assert.match(app, /function ensureWriter\(/)
+    const flush = extractTopFunction(app, 'flushKV')
+    const saveSrs = extractTopFunction(app, 'saveSrs')
+    assert.ok(flush && /ensureWriter\(\)/.test(flush), 'flushKV must be gated by the lease')
+    assert.ok(saveSrs && /ensureWriter\(\)/.test(saveSrs), 'saveSrs must be gated by the lease')
   })
 }
