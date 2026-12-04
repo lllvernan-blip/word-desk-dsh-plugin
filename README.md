@@ -106,6 +106,7 @@ DSH 0.2.2-rc.5 及以上可以在应用内改这两个值，不用碰 patch 文�
 | `assets/wd/` | Word Desk 静态站点与单词音频（3,419 个文件，约 15.4 MB） |
 | `cordis.patch.yml` | bundle patch：插入 `word-desk-bridge` 并带默认 provider/model |
 | `package.json` | `dsh` 字段声明 bundle 与 client |
+| `test/` | 测试套件与源码抽取工具（见下方「测试」） |
 
 ## 已知限制
 
@@ -117,6 +118,22 @@ DSH 0.2.2-rc.5 及以上可以在应用内改这两个值，不用碰 patch 文�
 
 - `lib/*.js` 是**预构建产物**，本仓库不包含构建脚本。
 - 修改源码后，需要在你自己的开发环境重新构建并替换 `lib/`；直接改 `lib/` 也可以，但请自行保证正确性。
+
+### 测试
+
+全部用 Node 自带的测试运行器，零依赖，克隆下来就能跑：
+
+```sh
+npm test           # 路由、一次性令牌桥接、Service Worker 缓存，32 条
+npm run test:web   # 词库数据完整性、场景判定纯逻辑，23 条
+npm run test:all   # 上面两套一起跑，CI 用的就是这个
+```
+
+`test/harness.mjs` 从 `assets/wd/` 的真实源码里把函数文本抽出来，放进裸 vm 上下文执行，所以被测的是会上线的那份代码，不是另写一份复刻实现。
+
+`npm run smoke` 会用真实端口起 Host 路由（优先 4321），留给手动浏览器验证。
+
+改动推上去后 GitHub Actions 会跑 `npm run test:all`，见 `.github/workflows/test.yml`。
 
 ## License
 

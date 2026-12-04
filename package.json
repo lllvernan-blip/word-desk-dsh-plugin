@@ -25,6 +25,8 @@
   },
   "scripts": {
     "test": "node test/sw-baseline.mjs",
+    "test:web": "node --test test/web-data.mjs test/web-scene.mjs",
+    "test:all": "node test/sw-baseline.mjs && node --test test/web-data.mjs test/web-scene.mjs",
     "smoke": "node test/sw-baseline.mjs --serve"
   },
   "type": "module",
