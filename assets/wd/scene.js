@@ -2210,6 +2210,10 @@ function useRephrase(index, send) {
 function friendlyError(error) {
   const raw = str(error && error.message) || '未知错误';
   const lower = raw.toLowerCase();
+  // The Host already answers model-routing failures with the exact place to
+  // fix them (Plugins → Word Desk → word-desk-bridge). Rewriting that would
+  // hide the actionable part, so pass it through unchanged.
+  if (/没有可用的模型|不能使用「|word-desk\/no-model|word-desk-bridge/.test(raw)) return raw;
   if (/bad-token|token 不匹配|token missing|expired/.test(lower)) {
     return '连接凭证过期了，已自动换新；再试一次即可。';
   }

@@ -1,7 +1,9 @@
 # Word Desk bridge: host half. The browser half is declared by dsh.client.
+#
+# No provider/model here on purpose. The plugin resolves them from the host at
+# request time (DSH default model, then the first advertised route) and the
+# Plugins page can persist an explicit choice. Shipping the author's route
+# would only work on the author's machine.
 - insert:
     - id: word-desk-bridge
       name: word-desk-dsh-plugin
-      config:
-        provider: deepseek-account
-        model: deepseek-flash

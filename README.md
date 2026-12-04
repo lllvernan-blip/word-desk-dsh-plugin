@@ -2,117 +2,140 @@
 
 Word Desk 是 DeepSeek Harness（DSH）的背单词 + 场景对话插件：在 DSH 内以同源 iframe 打开 Word Desk 静态站点，通过一次性令牌的 LLM 桥接，实现场景练习与多轮对话。
 
+## 快速安装（无需命令行）
+
+这个插件用**一个文件**分发：`word-desk-dsh-plugin-0.1.0.tgz`（约 13 MB）。不需要 Git、不需要 SSH key、不需要 npm / pnpm 命令，也不需要改任何配置文件。
+
+### 你会收到
+
+- `word-desk-dsh-plugin-0.1.0.tgz`（不要解压）
+- 需要核对文件时，再对照同目录的 `word-desk-dsh-plugin-0.1.0.tgz.sha256`
+
+### 四步装好
+
+1. 把 tgz 保存到电脑上，例如「下载」文件夹。**不要解压。**
+2. 打开 DSH 桌面端 → 左侧「插件」→ 右上「添加插件」→「安装第三方插件」。
+3. 在“包名或地址”里粘贴 tgz 的完整路径：
+   - Windows：在文件资源管理器里按住 **Shift** 右键点这个 tgz →「复制文件地址」，回到 DSH 粘贴；如果两端带英文引号，把引号删掉。
+   - macOS：在访达里按住 **Option** 右键点这个 tgz →「拷贝 … 为路径名」，再粘贴。
+   - Windows 示例：`C:\Users\你的名字\Downloads\word-desk-dsh-plugin-0.1.0.tgz`
+   - macOS 示例：`/Users/你的名字/Downloads/word-desk-dsh-plugin-0.1.0.tgz`
+4. 点「安装」→ 完成后点「立即启用」。若界面提示重启或刷新，按提示做一次。
+
+如果插件列表里已经有一个异常或旧版的 Word Desk，先把它移除，再按上面步骤安装 tgz；不要和 GitHub 安装混用。
+
+装好后，Word Desk 会出现在三个位置：右侧栏页签、顶栏的「Word Desk」按钮、左侧栏的整页入口。
+
+### 第一次打开：模型设置（同样不用改文件）
+
+插件不预设任何 provider / model。默认行为是自动使用这台 DSH 当前的默认模型；如果这台 DSH 还没有可用模型，Word Desk 会直接提示你：
+
+1. 打开「插件」→ 找到 Word Desk → 点进 `word-desk-bridge` 这一行。
+2. 在 provider / model 下拉里选一个可用组合，点「保存」。
+3. 下拉是空的，说明这台 DSH 还没登录或添加模型账号：先到 DSH 设置里登录模型，再回到这一行点「重新读取」。
+4. 保存后下一次对话即生效，不需要重启，也不需要编辑任何 yml 文件。
+
+配置会由插件页自动写进当前 profile；不要手动改插件包里的 `cordis.patch.yml`。
+
+### 为什么不要用 GitHub 地址装（原故障原因）
+
+DSH 的「Git 仓库」安装会把地址交给 pnpm，而 pnpm 对 GitHub 默认先走 HTTPS。若这台机器的 git 只能通过 SSH 访问 GitHub（例如网络或代理只放行 22 端口），pnpm 在解析阶段就会报：
+
+```text
+ERR_PNPM_GIT_RESOLVE_FAILED
+```
+
+这一步发生在插件代码下载之前，插件本身无法绕过。改用本机 tgz 安装，完全不经过 Git 和网络，只读取本地文件。
+
+其他分发方式为什么不用：
+
+- **npm 包名**：本包刻意保留 `private: true`，没有发布到 npm，所以不能按包名安装。
+- **`git+ssh://` 地址**：DSH 能识别这种地址，但 pnpm 仍要求这台机器已有可用的 SSH key、`known_hosts` 和仓库权限；不具备这些条件的人无法完成。
+- **本地源码目录**：也能装，但需要先有整个仓库目录。tgz 是单文件、带版本号，最适合转发。
+
+### 更新
+
+收到新的 tgz 后：先在插件列表移除旧版，再按上面四步安装新 tgz，然后重启或刷新。不要依赖 GitHub 地址自动更新。
+
+### 安装体量（实测）
+
+- tgz **13.19 MB**；解包后 **15.47 MB**、**3,430 个文件**。
+- 其中 `assets/wd/` 有 3,419 个文件，包括 3,400 个单词发音 MP3（约 13.6 MB）。
+- 本机 tgz 安装不下载仓库；pnpm 解包在 1 秒左右完成（不含 DSH 自身检查）。
+
 ## 环境要求
 
 - DeepSeek Harness（DSH）**0.2.2-rc.5**（当前适配版本）。
-- 桌面端使用：DSH Desktop。
+- 桌面端使用：DSH Desktop。桌面端的 `desktop` profile 由 Electron 独占，命令行 `dsh plugin --profile desktop ...` 会被拒绝；桌面端请始终用应用内「插件 → 添加插件」。
 
-## 安装
+## 开发者：其它安装方式
 
-> 本插件只支持从 GitHub 仓库或本机目录安装，没有发布到 npm。
-
-> 桌面端限制：桌面端的 `desktop` profile 由 Electron 独占，命令行 `dsh plugin --profile desktop ...` 会被拒绝。桌面端请始终用应用内「插件 → 添加插件」。下面的命令行写法仅适用于 `web` / `tui` 等自建 profile。
-
-### 方式 A：从本机目录安装（无需发布）
-
-1. 打开 DSH →「插件」（或「设置 → 插件」）→「添加插件」→「安装第三方插件」。
-2. 在“包名或地址”里填入本仓库的**绝对路径**，例如 `/Users/you/Projects/word-desk-dsh-plugin`。
-3. 安装并启用。
-
-命令行等价（非桌面 profile）：
+以下写法仅适用于 `web` / `tui` 等自建 profile，或已具备对应网络/工具链的开发者。
 
 ```sh
-dsh plugin --profile web add link:/Users/you/Projects/word-desk-dsh-plugin
-```
+# 本机源码目录
+dsh plugin --profile web add link:/absolute/path/to/word-desk-dsh-plugin
 
-### 方式 B：从 GitHub 仓库安装
+# 本机 tgz
+dsh plugin --profile web add /absolute/path/to/word-desk-dsh-plugin-0.1.0.tgz
 
-1. 应用内「添加插件」填入仓库地址，例如 `https://github.com/lllvernan-blip/word-desk-dsh-plugin`，或 `github:lllvernan-blip/word-desk-dsh-plugin`（可用 `#<commit-sha>` 钉住提交）。
-2. 安装并启用。
-
-命令行等价：
-
-```sh
+# GitHub（仅在 HTTPS 可访问时）
 dsh plugin --profile web add github:lllvernan-blip/word-desk-dsh-plugin
 ```
 
-> 若首次安装提示 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED` / `ERR_PNPM_IGNORED_BUILDS`，按提示把对应 key 加到该 profile 的 `pnpm-workspace.yaml` 的 `allowBuilds` 下重试。本仓库没有构建脚本，通常不会触发。
-
-### 首次安装体量
-
-以下为 `git archive` 打包与解包的实测值（安装时需要先从 GitHub 下载，下载耗时取决于网络）：
-
-- 打包下载约 **13.8 MB**（gzip 压缩后；未压缩 tar 为 18.8 MB）；解包后 **16.2 MB**、**3,430 个文件**。
-- 其中 `assets/wd/` 占 3,419 个文件、15.4 MB，包括 3,400 个单词发音 MP3（合计 13.6 MB）。
-- 本机解包耗时不到 1 秒（两次实测 0.28 秒、0.37 秒；不含下载与 pnpm 解析依赖）。
+若首次安装提示 `ERR_PNPM_GIT_DEP_PREPARE_NOT_ALLOWED` / `ERR_PNPM_IGNORED_BUILDS`，按提示把对应 key 加到该 profile 的 `pnpm-workspace.yaml` 的 `allowBuilds` 下重试。本仓库没有构建脚本，通常不会触发。
 
 ## 启用与刷新
 
 - 安装后在插件列表确认该插件处于**已启用**状态。
 - 如界面提示需要重启或刷新，按提示操作。启用后会出现 Word Desk 的入口（右侧栏页签、顶栏入口，以及左侧栏的整页）。
-- 更新需要手动操作：GitHub 上的新提交不会自动同步，也没有更新提示。下面的说明只适用于**从 GitHub 安装且安装时没有钉 commit** 的情况；用本机目录 `link:` 安装的不适用，改完源目录后重启即可。
-  - 命令行 profile：执行 `dsh plugin --profile web update word-desk-dsh-plugin`（把 `web` 换成实际 profile）后重启。
-  - DSH Desktop：先在插件列表移除本插件，再按原地址重新添加后重启。
-  - 这两种方式在 GitHub 安装上是否一定能拉到最新 commit 尚未逐一实测；更新前可把安装地址钉到目标 commit（`#<commit-sha>`）再装，确保拿到的是预期版本。
+- 更新需要手动操作：GitHub 上的新提交不会自动同步，也没有更新提示。分发版以新的 tgz 为准。
 
-## 首次使用：配置 provider / model
+## 模型路由：运行时自适应
 
-插件通过 DSH 的 `ctx.llm.stream` 调用模型，`cordis.patch.yml` 带出的默认值是：
-
-```yaml
-config:
-  provider: deepseek-account
-  model: deepseek-flash
-```
-
-这两个默认值只在作者的 DSH 环境里保证存在。若你的 DSH 没有这个 provider 或 model，场景对话会提示「当前 DSH 里找不到插件配置的 provider 或 model，请检查插件配置里的 provider 和 model」。
-
-插件没有独立的设置页，但两个值都可以改。最省事的是在 DSH 的插件页里改（见下一节）；也可以直接改 DSH profile 的 patch 文件：
-
-1. 找到当前 profile 的 patch 文件（DSH 主目录默认 `~/.dsh`，可用 `$DSH_HOME` 覆盖）：
-   - 桌面端：`~/.dsh/profiles/desktop/cordis.patch.yml`
-   - Web / TUI：`~/.dsh/profiles/web/cordis.patch.yml`（把 `web` 换成你正在使用的 profile 名）
-2. 在文件末尾追加下面两项，把尖括号换成你的 DSH 里实际可用的值：
-
-```yaml
-- id: word-desk-bridge
-  config:
-    provider: <your-provider>
-    model: <your-model>
-```
-
-   不知道填什么？照抄同一文件里 `agent-default-model` 条目的 `provider` 和 `model`，那就是你的 DSH 当前默认模型。
-
-3. 保存。DSH 会监听 profile patch 并自动热重载，通常约 2 秒后生效；若仍提示配置错误，重启 DSH 再试。
-
-不要改插件包内的 `cordis.patch.yml`：从 GitHub 安装时它位于包管理器缓存，更新或重装会被覆盖。
-
-### 在插件页里改（推荐）
-
-DSH 0.2.2-rc.5 及以上可以在应用内改这两个值，不用碰 patch 文件：
-
-1. 打开「插件」页 → 找到 Word Desk → 点进 `word-desk-bridge` 这一行。
-2. 在行页面里改 `provider` 和 `model`，点「保存」。
-
-保存后写入的就是上面那份 profile patch，两个字段是 volatile 的，DSH 直接把新值提交进正在运行的引用，不需要重启插件，下一次对话即生效。
+- `cordis.patch.yml` **不携带** provider / model。
+- 每次请求按以下顺序选择路由：
+  1. 在插件页 `word-desk-bridge` 行里显式保存的 provider / model；
+  2. 这台 DSH 的默认模型（`agentDefaultModel`）；
+  3. 这台 DSH 已注册的第一个带可用模型的 provider。
+- 插件页的模型下拉来自宿主实际暴露的 provider 路由与模型清单，不需要手填 yml。
+- 三条都找不到时，页面会给出可操作提示（去哪里选、下拉为空时先去登录模型），而不是底层报错。
+- 宿主没有暴露模型清单时，插件页仍提供手动填写 provider / model 并保存的入口。
 
 ## 目录结构
 
 | 路径 | 说明 |
 | --- | --- |
-| `lib/index.js` | Host 半：注册 `/wd` 静态路由、一次性令牌桥接、调用 LLM |
-| `lib/client.js` | Client 半（预构建）：注册侧栏页签 / 顶栏入口 / 左侧栏页面 / 插件页的 provider、model 配置 |
+| `lib/index.js` | Host 半：注册 `/wd` 静态路由、一次性令牌桥接、调用 LLM、模型路由解析 |
+| `lib/client.js` | Client 半（预构建）：注册侧栏页签 / 顶栏入口 / 左侧栏页面 / 插件页的模型选择 |
 | `locale/`、`icon.svg` | DSH 读取的插件显示名、描述与图标 |
 | `assets/wd/` | Word Desk 静态站点与单词音频（3,419 个文件，约 15.4 MB） |
-| `cordis.patch.yml` | bundle patch：插入 `word-desk-bridge` 并带默认 provider/model |
+| `cordis.patch.yml` | bundle patch：只插入 `word-desk-bridge`，不带模型默认值 |
+| `scripts/pack.mjs` | 可重复执行的打包与校验脚本，产物在 `dist/` |
 | `package.json` | `dsh` 字段声明 bundle 与 client |
-| `test/` | 测试套件与源码抽取工具（见下方「测试」） |
+| `test/` | 测试套件与源码抽取工具 |
+
+## 打包（维护者）
+
+```sh
+npm run pack:plugin              # 跑全部测试 → npm pack → 校验内容与体积 → 写 sha256
+npm run pack:plugin -- --skip-tests
+```
+
+产物：
+
+- `dist/word-desk-dsh-plugin-<version>.tgz`
+- `dist/word-desk-dsh-plugin-<version>.tgz.sha256`
+- `dist/pack-report.json`（文件数、解包/打包体积、哈希）
+
+脚本会逐项核对 `package.json` 的 `files`、必需的 `lib/` / `assets/` / `locale/` 文件、3,000 个以上的发音 MP3，并拒绝 `test/`、`.demo-video/`、`node_modules/` 等本机内容。
 
 ## 已知限制
 
-- 目前仅在**桌面端**验证通过。
+- 目前仅在 **macOS 的 DSH 桌面端**完成打包、安装与加载验证；Windows 桌面端使用同一个「添加插件 → 粘贴本地 tgz 路径」入口，尚未实机验证。
 - 面向 DSH **0.2.2-rc.5**；peer 依赖 `@deepseek-ai/dsh-llm` 要求 `>=0.2.2-rc.5 <0.3.0`（并标记为 optional）。
-- `assets/wd/` 体积较大（约 15.4 MB，其中 3,400 个发音 MP3 约 13.6 MB），首次安装 / 克隆会比纯代码插件慢。
+- `assets/wd/` 体积较大（约 15.4 MB，其中 3,400 个发音 MP3 约 13.6 MB），安装比纯代码插件稍慢。
+- 插件界面文案目前为中文；`locale/` 只影响 DSH 插件列表里的名称与描述。
 
 ## 开发
 
@@ -124,8 +147,8 @@ DSH 0.2.2-rc.5 及以上可以在应用内改这两个值，不用碰 patch 文�
 全部用 Node 自带的测试运行器，零依赖，克隆下来就能跑：
 
 ```sh
-npm test           # 路由、一次性令牌桥接、Service Worker 缓存，32 条
-npm run test:web   # 词库数据完整性、场景判定纯逻辑，23 条
+npm test           # 路由、一次性令牌桥接、模型路由、Service Worker 缓存
+npm run test:web   # 词库数据完整性、场景判定纯逻辑
 npm run test:all   # 上面两套一起跑，CI 用的就是这个
 ```
 

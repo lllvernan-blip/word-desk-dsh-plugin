@@ -91,6 +91,7 @@ function createHost(origin = ORIGIN) {
     effect: (fn) => fn(),
     webServer: { getOrigin: () => origin, register(value) { route = value; return () => {} } },
     connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+    agentDefaultModel: { currentSelection: () => ({ provider: 'test-provider', model: 'test-model' }) },
     llm: { async *stream() { yield { type: 'text-delta', index: 0, text: 'ok' } } },
   }, {})
   const request = (url, method = 'GET') => {
@@ -99,6 +100,34 @@ function createHost(origin = ORIGIN) {
     return res
   }
   return { route, request, rpc: (body) => rpc('complete', body) }
+}
+
+/** A host whose model routes, default and plugin config can be varied per test. */
+function createCustomHost(options = {}) {
+  let route, rpc
+  const calls = []
+  const ctx = {
+    effect: (fn) => fn(),
+    webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
+    connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+    get(name) { return name === 'agentDefaultModel' ? options.agentDefaultModel : undefined },
+    llm: {
+      async *stream(value) { calls.push(value); yield { type: 'text-delta', index: 0, text: 'ok' } },
+      ...options.llm,
+    },
+  }
+  const config = options.config === undefined ? Config['~standard'].validate({}).value : options.config
+  apply(ctx, config)
+  return {
+    calls,
+    token() {
+      const res = {}
+      route.handler({ url: '/wd/bridge.js', method: 'GET' }, { writeHead(status, headers) { Object.assign(res, { status, headers }) }, end(body) { res.body = body } })
+      return bridgeToken(res.body)
+    },
+    ask(body) { return rpc('complete', Object.assign({ origin: ORIGIN, prompt: 'hello' }, body)) },
+    call(endpoint, body) { return rpc(endpoint, body) },
+  }
 }
 const bridgeToken = (body) => /let token = "([0-9a-f]{16,})"/.exec(String(body))?.[1]
 const askWith = (token) => ({ token, origin: ORIGIN, prompt: 'hello' })
@@ -230,6 +259,7 @@ if (process.argv.includes('--serve')) {
       effect: (fn) => fn(),
       webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
       connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'test-provider', model: 'test-model' }) },
       llm: { async *stream(options) { sent = options.messages; yield { type: 'text-delta', index: 0, text: 'ok' } } },
     }, {})
     const res = {}
@@ -254,6 +284,7 @@ if (process.argv.includes('--serve')) {
       effect: (fn) => fn(),
       webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
       connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'test-provider', model: 'test-model' }) },
       llm: { async *stream(options) { sent = options.messages; yield { type: 'text-delta', index: 0, text: 'ok' } } },
     }, {})
     const res = {}
@@ -277,6 +308,7 @@ if (process.argv.includes('--serve')) {
       effect: (fn) => fn(),
       webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
       connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'test-provider', model: 'test-model' }) },
       llm: { async *stream(options) { sent = options.messages; yield { type: 'text-delta', index: 0, text: 'ok' } } },
     }, {})
     const res = {}
@@ -299,6 +331,7 @@ if (process.argv.includes('--serve')) {
       effect: (fn) => fn(),
       webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
       connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'test-provider', model: 'test-model' }) },
       llm: {
         async *stream() {
           yield { type: 'text-delta', index: 0, text: 'partial' }
@@ -333,6 +366,7 @@ if (process.argv.includes('--serve')) {
       effect: (fn) => fn(),
       webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
       connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'test-provider', model: 'test-model' }) },
       llm: {
         async *stream(options) {
           started += 1
@@ -501,6 +535,7 @@ if (process.argv.includes('--serve')) {
       effect: (fn) => fn(),
       webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
       connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'test-provider', model: 'test-model' }) },
       llm: { async *stream(value) { options = value; yield { type: 'text-delta', index: 0, text: 'ok' } } },
     }, config)
     const res = {}
@@ -515,13 +550,126 @@ if (process.argv.includes('--serve')) {
     assert.equal(options.model, 'deepseek-chat')
   })
 
-  test('the Plugins page gets a configuration entry for the bridge row', () => {
+  // --- Multi-machine: never ship or assume the author's provider/model ---
+  test('an empty setting follows the host default model on a differently named machine', async () => {
+    const host = createCustomHost({
+    agentDefaultModel: { currentSelection: () => ({ provider: 'acme-gateway', model: 'acme-chat' }) },
+    })
+    const answer = await host.ask({ token: host.token() })
+    assert.equal(answer.ok, true)
+    assert.equal(answer.value.provider, 'acme-gateway')
+    assert.equal(answer.value.model, 'acme-chat')
+    assert.equal(answer.value.source, 'host-default')
+    assert.equal(host.calls[0].provider, 'acme-gateway')
+    assert.equal(host.calls[0].model, 'acme-chat')
+  })
+
+  test('without a host default, the first advertised provider and model are used', async () => {
+    const host = createCustomHost({
+      llm: {
+        listProviders: () => [{ id: 'local-llm', name: 'Local LLM' }],
+        async listModels(provider) { return provider === 'local-llm' ? [{ id: 'small', name: 'Small' }] : [] },
+      },
+    })
+    const answer = await host.ask({ token: host.token() })
+    assert.equal(answer.ok, true)
+    assert.equal(answer.value.provider, 'local-llm')
+    assert.equal(answer.value.model, 'small')
+    assert.equal(answer.value.source, 'first-available')
+  })
+
+  test('a host with no model route answers with the row to open, and never calls the model', async () => {
+    const host = createCustomHost({
+      llm: { listProviders: () => [], async listModels() { return [] } },
+    })
+    const answer = await host.ask({ token: host.token() })
+    assert.equal(answer.ok, false)
+    assert.equal(answer.error.code, 'word-desk/no-model')
+    assert.match(answer.error.message, /word-desk-bridge/)
+    assert.match(answer.error.message, /不需要修改任何配置文件/)
+    assert.equal(host.calls.length, 0, 'a request without a route must not reach the model')
+  })
+
+  test('a stale configured route gets the actionable row hint, not adapter jargon', async () => {
+    const config = Config['~standard'].validate({ provider: 'ghost-provider', model: 'ghost-model' }).value
+    const host = createCustomHost({
+      config,
+      llm: {
+        async *stream() {
+          throw Object.assign(new Error('no adapter registered for provider "ghost-provider"'), { code: 'NO_ADAPTER' })
+        },
+      },
+    })
+    const answer = await host.ask({ token: host.token() })
+    assert.equal(answer.ok, false)
+    assert.equal(answer.error.code, 'word-desk/llm-threw')
+    assert.match(answer.error.message, /word-desk-bridge/)
+    assert.match(answer.error.message, /不需要修改任何配置文件/)
+    assert.match(answer.error.details.raw, /no adapter/)
+  })
+
+  test('the catalog lists this host\'s providers, models and effective choice', async () => {
+    const host = createCustomHost({
+    agentDefaultModel: { currentSelection: () => ({ provider: 'acme', model: 'chat' }) },
+      llm: {
+        listProviders: () => [{ id: 'acme', name: 'Acme' }, { id: 'empty', name: 'Empty' }],
+        async listModels(provider) {
+          return provider === 'acme' ? [{ id: 'chat', name: 'Chat' }, { id: 'chat-mini' }] : []
+        },
+      },
+    })
+    const result = await host.call('catalog', { origin: ORIGIN })
+    assert.equal(result.ok, true)
+    assert.deepEqual(result.value.providers.map((item) => item.id), ['acme', 'empty'])
+    assert.deepEqual(result.value.providers[0].models.map((item) => item.id), ['chat', 'chat-mini'])
+    assert.deepEqual(result.value.default, { provider: 'acme', model: 'chat' })
+    assert.equal(result.value.effective.source, 'host-default')
+    const foreign = await host.call('catalog', { origin: 'http://evil.example' })
+    assert.equal(foreign.error.code, 'word-desk/bad-origin')
+  })
+
+  test('the package and its patch carry no author-specific provider or model', () => {
+    const empty = Config['~standard'].validate({}).value
+    assert.equal(empty.provider.get(), '')
+    assert.equal(empty.model.get(), '')
+    const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+    assert.doesNotMatch(patch, /deepseek-account|deepseek-flash/)
+  })
+
+  test('the Plugins page gets a configuration entry with real model choices', () => {
     const client = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
     assert.match(client, /ROW_CONFIG_KEY = 'word-desk-dsh-plugin#word-desk-bridge'/)
     assert.match(client, /ctx\.slots\.inject\('plugins\.row\.config'/)
     assert.match(client, /key: ROW_CONFIG_KEY/)
     // The summary view carries no form, so an unread value must not render as " / ".
-    assert.match(client, /在插件页的这一行配置 provider 与 model/)
+    assert.match(client, /自动选择 DSH 可用模型/)
+    // The row reads this host's routes and offers them instead of asking for
+    // hand-edited yml values.
+    assert.match(client, /CATALOG_ENDPOINT = 'catalog'/)
+    assert.match(client, /自动（跟随 DSH 默认/)
+    assert.match(client, /不需要修改任何配置文件/)
+  })
+
+  test('the client bundle parses, registers one factory and keeps its three entry points', () => {
+    const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+    let registration
+    vm.runInNewContext(source, {
+      window: { __ModuleLoader__: { load(value) { registration = value } } },
+      console,
+    })
+    assert.equal(registration.id, 'word-desk-dsh-plugin')
+    const React = {
+      createElement: () => null,
+      useRef: () => ({}),
+      useState: (initial) => [initial, () => {}],
+      useEffect: () => {},
+    }
+    const exports = registration.factory((name) => {
+      if (name === 'react') return React
+      throw new Error('unexpected client dependency: ' + name)
+    })
+    assert.equal(exports.isPlugin, true)
+    assert.equal(exports.inject.join(','), 'slots,sidebarRightTabs,sidebarRight,layout,connection')
   })
 
   test('the package exports the locale and icon resources dsh reads for plugin metadata', () => {
@@ -647,6 +795,7 @@ if (process.argv.includes('--serve')) {
       effect: (fn) => fn(),
       webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
       connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      agentDefaultModel: { currentSelection: () => ({ provider: 'test-provider', model: 'test-model' }) },
       llm: {
         async *stream() {
           yield { type: 'text-delta', index: 0, text: 'partial' }
