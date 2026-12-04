@@ -430,6 +430,8 @@ if (process.argv.includes('--serve')) {
     assert.match(client, /ROW_CONFIG_KEY = 'word-desk-dsh-plugin#word-desk-bridge'/)
     assert.match(client, /ctx\.slots\.inject\('plugins\.row\.config'/)
     assert.match(client, /key: ROW_CONFIG_KEY/)
+    // The summary view carries no form, so an unread value must not render as " / ".
+    assert.match(client, /在插件页的这一行配置 provider 与 model/)
   })
 
   test('the package exports the locale and icon resources dsh reads for plugin metadata', () => {
