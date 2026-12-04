@@ -12,6 +12,8 @@
 :root {
   color-scheme: light;
 
+  /* Single content-width token shared by every page surface and the chat layer. */
+  --content-max: 1056px;
   --paper: #f2efe7;
   --sheet: #fbf8f0;
   --sheet-2: #f4f0e4;
@@ -175,7 +177,7 @@ b { font-weight: 650; }
 .views {
   flex: 1;
   width: 100%;
-  max-width: 1056px;
+  max-width: var(--content-max);
   margin: 0 auto;
   padding: 32px 24px 72px;
 }
@@ -187,7 +189,7 @@ b { font-weight: 650; }
   to { opacity: 1; transform: none; }
 }
 
-.view-practice { max-width: 840px; margin: 0 auto; }
+.view-practice { max-width: var(--content-max); margin: 0 auto; }
 
 .view > * + * { margin-top: 24px; }
 
@@ -196,16 +198,25 @@ b { font-weight: 650; }
   position: sticky;
   top: 0;
   z-index: 30;
-  display: flex;
-  align-items: center;
-  gap: 20px;
   min-height: 56px;
-  padding: 8px 24px;
+  padding: 8px 0;
   padding-top: calc(8px + env(safe-area-inset-top));
   background: color-mix(in srgb, var(--paper) 86%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--line);
+}
+
+/* Full-bleed bar, but the row inside aligns to the same content width as .views
+   so brand/nav sit over the content edge instead of the window edge. */
+.topbar-inner {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  width: 100%;
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: 0 24px;
 }
 
 .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
@@ -507,7 +518,7 @@ input[type="number"] { font-variant-numeric: tabular-nums; }
   border-radius: var(--radius);
   box-shadow: var(--shadow);
   padding: 30px 34px;
-  max-width: 780px;
+  max-width: var(--content-max);
   margin: 0 auto;
 }
 
@@ -1517,13 +1528,13 @@ body.is-session .views {
   padding-top: 20px;
   padding-bottom: 24px;
 }
-body.is-session .train-sheet { max-width: 780px; }
+body.is-session .train-sheet { max-width: var(--content-max); }
 body.is-session .view-practice {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  max-width: 780px;
+  max-width: var(--content-max);
 }
 body.is-session #sessionSheet:not([hidden]) {
   display: flex;
@@ -1573,6 +1584,7 @@ body.is-session #pickerSheet:not([hidden]) {
   .brand-sub { display: none; }
   .status-text { display: none; }
   .views { padding: 20px 16px calc(96px + env(safe-area-inset-bottom)); }
+  .topbar-inner { padding: 0 16px; }
   .train-sheet, .library-sheet, .data-sheet, .wrong-sheet { padding: 24px 20px; }
   .stats-grid { grid-template-columns: 1fr; }
   .help-grid { grid-template-columns: 1fr; }
@@ -2502,11 +2514,10 @@ html.edge-near::-webkit-scrollbar-thumb:hover { background-color: color-mix(in s
   .import-modal .help-grid { grid-template-columns: 1fr; }
 }
 
-/* 平板宽度（641–920）：内容不再铺满整行，收成阅读列宽 */
+/* 平板宽度（641–920）：不再额外收窄成阅读列宽。内容统一跟随 --content-max；
+   视口本身小于该上限时自然铺满可用区，避免与首页/对话层出现阶梯式边距差。 */
 @media (min-width: 641px) and (max-width: 920px) {
-  .views { max-width: 760px; margin-left: auto; margin-right: auto; }
-  body.is-session .view-practice,
-  body.is-session .train-sheet { max-width: 680px; margin-left: auto; margin-right: auto; }
+  .views { margin-left: auto; margin-right: auto; }
 }
 
 /* 横屏矮屏（≤540 高）：隐藏非必要行、压缩间距，让题干和前两个选项进首屏 */

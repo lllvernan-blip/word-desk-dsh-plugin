@@ -22,6 +22,10 @@ const MAX_NEW_SCENES = 6;
 // 发给模型的已有场景上限，避免长库把提示词撑爆。
 const PROMPT_MAX_SCENES = 60;
 const PROMPT_WORDS_PER_SCENE = 12;
+// The bridge caps every single message at 4000 chars (client + Host). A prompt
+// must be built to fit that cap, or the tail — where the new words live — is
+// silently sliced off and the model never sees them.
+const PROMPT_USER_BUDGET = 3600;
 
 const $ = (sel, root) => (root || document).querySelector(sel);
 const esc = (v) => String(v == null ? '' : v)
@@ -1237,14 +1241,37 @@ function groupSystemPrompt() {
   ].join('\n');
 }
 
+// Keep a prefix of the (recency-sorted) scene list that fits the remaining
+// budget. The payload that must never be dropped — new words / movable words —
+// is appended by the caller after this trimmed list.
+function fitScenesToBudget(scenes, budget) {
+  const out = [];
+  let used = 2; // the surrounding []
+  for (const scene of scenes) {
+    const cost = JSON.stringify(scene).length + 1; // element + separating comma
+    if (used + cost > budget) break;
+    out.push(scene);
+    used += cost;
+  }
+  return out;
+}
+
 function groupUserMessage(existing, newWords) {
-  return [
-    '已有场景（优先归入；能归就不要新建）：',
-    JSON.stringify(existing),
-    '',
-    '新词表：',
-    newWords.map((w) => w.zh ? `${w.word} | ${w.zh}` : w.word).join('\n')
-  ].join('\n');
+  const wordsText = newWords.map((w) => {
+    const zh = String(w.zh || '').slice(0, 16);
+    return zh ? `${w.word} | ${zh}` : w.word;
+  }).join('\n');
+  const head = '已有场景（优先归入；能归就不要新建）：\n';
+  const tail = '\n\n新词表：\n' + wordsText;
+  const fit = fitScenesToBudget(existing, PROMPT_USER_BUDGET - head.length - tail.length);
+  return head + JSON.stringify(fit) + tail;
+}
+
+function organizeUserMessage(anchorInfo, movableInfo) {
+  const movableText = '可重排的空场景：\n' + JSON.stringify(movableInfo);
+  const head = '有对话的锚点场景（词表固定，只能接收）：\n';
+  const fit = fitScenesToBudget(anchorInfo, PROMPT_USER_BUDGET - head.length - movableText.length - 2);
+  return head + JSON.stringify(fit) + '\n\n' + movableText;
 }
 
 function organizeSystemPrompt() {
@@ -1306,8 +1333,10 @@ function rephraseSystemPrompt(scene) {
   ].join('\n');
 }
 
-function isTransient(raw) {
-  return /超时|timeout|timed out|network|fetch|econnrefused|空回答|empty/i.test(str(raw));
+// 自动重试只针对网络抖动 / 空回答。明确的超时不再自动重试：Host 单次 170s，
+// 再自动重试一次会把一次失败拖到数分钟，像卡死；超时交给用户手动「继续回复」。
+function isAutoRetryable(raw) {
+  return /network|fetch|econnrefused|空回答|empty/i.test(String(raw == null ? '' : raw).trim());
 }
 
 function parseJson(text) {
@@ -1349,7 +1378,7 @@ async function askStructured(messages, maxTokens) {
       lastError = null;
     } catch (error) {
       lastError = error;
-      if (attempt === 0 && isTransient(error && error.message)) {
+      if (attempt === 0 && isAutoRetryable(error && error.message)) {
         retryReason = 'network';
         await new Promise((resolve) => setTimeout(resolve, 700));
         continue;
@@ -1664,10 +1693,7 @@ async function runOrganize(preview) {
       { role: 'system', text: organizeSystemPrompt() },
       {
         role: 'user',
-        text: '有对话的锚点场景（词表固定，只能接收）：\n'
-          + JSON.stringify(anchorInfo)
-          + '\n\n可重排的空场景：\n'
-          + JSON.stringify(movableInfo)
+        text: organizeUserMessage(anchorInfo, movableInfo)
       }
     ], 2600);
     if (!parsed) throw new Error('模型没有返回可用的整理结果');
@@ -2986,7 +3012,7 @@ function ensureLayer() {
       <div class="scene-layer-head">
         <button class="btn ghost tiny" type="button" data-scene="layer-back">← 返回</button>
         <span class="scene-layer-title" data-scene-layer-title>场景对话</span>
-        <span class="scene-layer-note">对话只保存在本机</span>
+        <span class="scene-layer-note">记录存本机 · 回复由 DSH 模型生成</span>
       </div>
       <div class="scene-layer-body" data-scene-layer-body></div>
     </div>

@@ -128,6 +128,23 @@ function createWorker() {
   return { handlers, state, fetch }
 }
 
+// Pull a real shipped function out of a browser bundle so tests exercise the
+// actual code, not a re-implementation. Top-level (column 0) declarations end
+// at the first column-0 closing brace; nested ones end at their own indent.
+function extractTopFunction(src, name) {
+  const m = new RegExp('^(?:async )?function ' + name + '\\([\\s\\S]*?^\\}', 'm').exec(src)
+  return m ? m[0] : null
+}
+function extractIndentedFunction(src, name, indent) {
+  const pad = ' '.repeat(indent)
+  const m = new RegExp('^' + pad + 'function ' + name + '\\([\\s\\S]*?^' + pad + '\\}', 'm').exec(src)
+  return m ? m[0] : null
+}
+function extractConstLine(src, name) {
+  const m = new RegExp('^const ' + name + ' = .*$', 'm').exec(src)
+  return m ? m[0] : ''
+}
+
 if (process.argv.includes('--serve')) {
   let host
   let retried = false
@@ -451,5 +468,236 @@ if (process.argv.includes('--serve')) {
     // declared as an optional peer.
     assert.ok(manifest.peerDependencies['@deepseek-ai/schemastery'])
     assert.equal(manifest.peerDependenciesMeta?.['@deepseek-ai/schemastery'], undefined)
+  })
+
+  // --- Fix 1: scene prompts must survive the 4000-char per-message cap ---
+  function scenePromptSandbox() {
+    const sceneSrc = readFileSync(new URL('scene.js', SITE), 'utf8')
+    const clientSrc = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+    const parts = [
+      extractConstLine(sceneSrc, 'PROMPT_USER_BUDGET'),
+      extractTopFunction(sceneSrc, 'fitScenesToBudget') || '',
+      extractTopFunction(sceneSrc, 'groupUserMessage') || '',
+      extractTopFunction(sceneSrc, 'organizeUserMessage') || '',
+      extractIndentedFunction(clientSrc, 'cleanMessages', 4) || '',
+    ].join('\n')
+    const sandbox = {}
+    vm.runInNewContext(parts + '\nthis.groupUserMessage=groupUserMessage;this.organizeUserMessage=typeof organizeUserMessage==="function"?organizeUserMessage:null;this.cleanMessages=cleanMessages;', sandbox)
+    return sandbox
+  }
+  function matureScenes(n) {
+    return Array.from({ length: n }, (_, i) => ({
+      id: 'sc-' + i.toString(36) + 'abcdefghij',
+      title: '场景' + i,
+      desc: '日常生活中的一个场景',
+      words: ['able', 'ability', 'abandon', 'absorb', 'accept', 'access', 'accident', 'account', 'achieve', 'acquire', 'adapt', 'admit'],
+    }))
+  }
+
+  test('grouping a mature scene library still sends every new word within the message cap', () => {
+    const sb = scenePromptSandbox()
+    const existing = matureScenes(30)
+    const newWords = [{ word: 'unhappy', zh: '不快乐的；不幸的' }, { word: 'rewrite', zh: '重写；改写' }]
+    const userText = sb.groupUserMessage(existing, newWords)
+    const cleaned = sb.cleanMessages([{ role: 'system', text: 'S' }, { role: 'user', text: userText }])
+    const sent = cleaned.find((m) => m.role === 'user').text
+    assert.ok(sent.includes('unhappy'), 'the new word must survive transport truncation')
+    assert.ok(sent.includes('rewrite'), 'every new word must survive, not just the first')
+    assert.ok(sent.length <= 4000, 'the user message must fit the per-message cap')
+    assert.ok(sent.length < JSON.stringify(existing).length, 'the existing-scene list must be trimmed to make room')
+  })
+
+  test('organizing keeps the movable words complete and trims anchors to fit', () => {
+    const sb = scenePromptSandbox()
+    assert.equal(typeof sb.organizeUserMessage, 'function', 'organize payload must be budgeted too')
+    const anchors = matureScenes(30)
+    const movable = [{ id: 'sc-empty', title: '待整理', words: ['unhappy', 'rewrite', 'comfortable'] }]
+    const userText = sb.organizeUserMessage(anchors, movable)
+    const cleaned = sb.cleanMessages([{ role: 'user', text: userText }])
+    const sent = cleaned.find((m) => m.role === 'user').text
+    for (const w of ['unhappy', 'rewrite', 'comfortable']) assert.ok(sent.includes(w), 'movable word ' + w + ' must survive')
+    assert.ok(sent.length <= 4000)
+  })
+
+  // --- Fix 2: only one live instance may write the shared whole-object keys ---
+  test('writer lease yields to a fresh foreign lease, claims own/stale/absent', () => {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const fn = extractTopFunction(app, 'leaseDecision')
+    assert.ok(fn, 'leaseDecision must exist')
+    const sb = {}
+    vm.runInNewContext(fn + '\nthis.leaseDecision=leaseDecision;', sb)
+    const now = 1000000, id = 'me', stale = 20000
+    assert.equal(sb.leaseDecision(null, now, id, stale), 'claim')
+    assert.equal(sb.leaseDecision({ id: 'me', at: now }, now, id, stale), 'claim')
+    assert.equal(sb.leaseDecision({ id: 'other', at: now - 1000 }, now, id, stale), 'yield')
+    assert.equal(sb.leaseDecision({ id: 'other', at: now - 30000 }, now, id, stale), 'claim')
+    assert.equal(sb.leaseDecision({ id: 'other', at: 0 }, now, id, stale), 'claim')
+  })
+
+  test('shared KV and SRS writes consult the writer lease before touching disk', () => {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    assert.match(app, /WRITER_LEASE_KEY/)
+    assert.match(app, /function ensureWriter\(/)
+    const flush = extractTopFunction(app, 'flushKV')
+    const saveSrs = extractTopFunction(app, 'saveSrs')
+    assert.ok(flush && /ensureWriter\(\)/.test(flush), 'flushKV must be gated by the lease')
+    assert.ok(saveSrs && /ensureWriter\(\)/.test(saveSrs), 'saveSrs must be gated by the lease')
+  })
+
+  // --- Fix 3: the neural index is not an audio fragment ---
+  test('audio cache filter excludes the neural index but keeps mp3 and legacy word caches', () => {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const fn = extractTopFunction(app, 'isAudioUrl')
+    assert.ok(fn, 'isAudioUrl must exist')
+    const sb = { URL }
+    vm.runInNewContext(fn + '\nthis.isAudioUrl=isAudioUrl;', sb)
+    const base = 'http://127.0.0.1:4321/wd/'
+    assert.equal(sb.isAudioUrl(base + 'audio-neural/words/able.mp3'), true, 'mp3 is audio')
+    assert.equal(sb.isAudioUrl(base + 'audio-neural/index.json'), false, 'the precached index must not be counted/cleared as audio')
+    assert.equal(sb.isAudioUrl(base + 'audio/w/able'), true, 'legacy per-word cache (no extension) is still audio')
+    assert.equal(sb.isAudioUrl(base + 'content/examples.json'), false)
+  })
+
+  // --- Fix 4: privacy copy must disclose model transmission ---
+  test('privacy copy discloses that dialogue is sent to the DSH model provider', () => {
+    const html = readFileSync(new URL('index.html', SITE), 'utf8')
+    assert.match(html, /是否上传[\s\S]{0,500}模型/, 'the upload paragraph must mention the model service')
+    assert.doesNotMatch(html, /数据只存这台设备/, 'no unconditional "all data stays on this device" claim')
+    const scene = readFileSync(new URL('scene.js', SITE), 'utf8')
+    assert.match(scene, /scene-layer-note">[^<]*模型/, 'the chat layer note must mention the model')
+  })
+
+  // --- Fix 5: timeouts must settle, and auto-retry must not double a timeout ---
+  test('a stream that ignores abort still settles at the Host deadline', { timeout: 4000 }, async () => {
+    let route, rpc
+    apply({
+      effect: (fn) => fn(),
+      webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
+      connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      llm: {
+        async *stream() {
+          yield { type: 'text-delta', index: 0, text: 'partial' }
+          await new Promise(() => {}) // never resolves, ignores the abort signal
+        },
+      },
+    }, {})
+    const res = {}
+    route.handler({ url: '/wd/bridge.js', method: 'GET' }, { writeHead(s, h) { Object.assign(res, { status: s, headers: h }) }, end(b) { res.body = b } })
+    const token = bridgeToken(res.body)
+    // Fire the Host's 170s deadline almost immediately so the test stays fast.
+    const realSetTimeout = global.setTimeout
+    global.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, ms === 170000 ? 20 : ms, ...rest)
+    try {
+      const answer = await rpc('complete', { token, origin: ORIGIN, prompt: 'hello', requestId: 'wd-hang' })
+      assert.equal(answer.ok, false)
+      assert.equal(answer.error.code, 'word-desk/timeout')
+      assert.equal(typeof answer.error.details.nextToken, 'string')
+    } finally {
+      global.setTimeout = realSetTimeout
+    }
+  })
+
+  test('the client guards the RPC with a fallback timeout so the queue cannot wedge', () => {
+    const client = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+    assert.match(client, /CLIENT_RPC_TIMEOUT_MS/)
+    assert.match(client, /function withTimeout\(/)
+    assert.match(client, /withTimeout\(ctx\.connection\.rpc\.call/)
+  })
+
+  test('explicit timeouts are not auto-retried; network blips and empty answers are', () => {
+    const scene = readFileSync(new URL('scene.js', SITE), 'utf8')
+    const fn = extractTopFunction(scene, 'isAutoRetryable')
+    assert.ok(fn, 'isAutoRetryable must exist')
+    const sb = {}
+    vm.runInNewContext(fn + '\nthis.isAutoRetryable=isAutoRetryable;', sb)
+    assert.equal(sb.isAutoRetryable('model call timed out'), false)
+    assert.equal(sb.isAutoRetryable('模型响应超时，请重试'), false)
+    assert.equal(sb.isAutoRetryable('fetch failed'), true)
+    assert.equal(sb.isAutoRetryable('模型返回了空回答'), true)
+    const ask = extractTopFunction(scene, 'askStructured')
+    assert.ok(ask && /isAutoRetryable\(/.test(ask), 'askStructured must use the narrowed predicate')
+  })
+
+  // --- Fix 6: a failed main-state read must not be treated as an empty store ---
+  function fakeIDB(readFails) {
+    const dbObj = {
+      objectStoreNames: { contains: () => true },
+      createObjectStore() {},
+      transaction() {
+        const t = { error: null, oncomplete: null, onabort: null, onerror: null }
+        t.objectStore = () => ({
+          getAll() {
+            const req = { result: undefined, onsuccess: null, onerror: null }
+            queueMicrotask(() => {
+              if (readFails) { t.error = new Error('read failed'); if (t.onabort) t.onabort() }
+              else { req.result = []; if (req.onsuccess) req.onsuccess(); if (t.oncomplete) t.oncomplete() }
+            })
+            return req
+          },
+        })
+        return t
+      },
+    }
+    return {
+      open() {
+        const req = { result: undefined, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null }
+        queueMicrotask(() => { req.result = dbObj; if (req.onsuccess) req.onsuccess() })
+        return req
+      },
+    }
+  }
+  function loadDB(readFails) {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const m = /^const DB = \(\(\) => \{[\s\S]*?^\}\)\(\);/m.exec(app)
+    assert.ok(m, 'DB module must be extractable')
+    const sb = {
+      LS_PREFIX: 'wtp.ls.', DB_NAME: 'wtp.db.v3', CONFIG: { maxEvents: 1200 },
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      indexedDB: fakeIDB(readFails),
+      setTimeout, clearTimeout, queueMicrotask,
+    }
+    vm.runInNewContext(m[0] + '\nthis.DB=DB;', sb)
+    return sb.DB
+  }
+
+  test('DB.allStrict rejects on a failed IDB read instead of falling back to empty', async () => {
+    const db = loadDB(true)
+    await db.init()
+    assert.equal(db.mode.current, 'idb')
+    // The legacy all() silently falls back to localStorage (empty here) ...
+    assert.deepEqual([...(await db.all('kv'))], [])
+    // ... but a strict read must surface the failure so loadState can abort.
+    assert.equal(typeof db.allStrict, 'function', 'allStrict must exist')
+    await assert.rejects(() => db.allStrict('kv'))
+  })
+
+  test('loadState reads main state strictly so a failed read cannot overwrite history', () => {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const load = extractTopFunction(app, 'loadState')
+    assert.ok(load, 'loadState must be extractable')
+    assert.match(load, /DB\.allStrict\('kv'\)/)
+    assert.match(load, /DB\.allStrict\('userWords'\)/)
+    assert.match(load, /DB\.allStrict\('srs'\)/)
+    assert.doesNotMatch(load, /DB\.all\('(kv|userWords|srs)'\)/, 'loadState must not use the lossy fallback for core state')
+  })
+
+  // --- Fix 7: one shared content-width token across home / practice / chat ---
+  test('home, practice and the chat layer share one content width and an aligned topbar', () => {
+    const styles = readFileSync(new URL('styles.css', SITE), 'utf8')
+    const sceneCss = readFileSync(new URL('scene.css', SITE), 'utf8')
+    const html = readFileSync(new URL('index.html', SITE), 'utf8')
+    assert.match(styles, /--content-max:\s*1056px/)
+    assert.match(styles, /\.views\s*\{[^}]*max-width:\s*var\(--content-max\)/)
+    assert.match(styles, /\.view-practice\s*\{[^}]*max-width:\s*var\(--content-max\)/)
+    assert.match(styles, /\.train-sheet\s*\{[^}]*max-width:\s*var\(--content-max\)/)
+    assert.match(styles, /body\.is-session \.train-sheet\s*\{[^}]*max-width:\s*var\(--content-max\)/)
+    assert.match(styles, /body\.is-session \.view-practice[\s\S]*?max-width:\s*var\(--content-max\)/)
+    assert.match(sceneCss, /\.scene-layer-shell\s*\{[^}]*width:\s*min\(100%,\s*var\(--content-max\)\)/)
+    // topbar stays full-bleed but its inner row aligns to the same content width
+    assert.match(html, /class="topbar-inner"/)
+    assert.match(styles, /\.topbar-inner\s*\{[^}]*max-width:\s*var\(--content-max\)/)
+    // the old tablet re-narrowing must not shrink the plugin pages again
+    assert.doesNotMatch(styles, /max-width:\s*760px/)
+    assert.doesNotMatch(styles, /max-width:\s*680px/)
   })
 }

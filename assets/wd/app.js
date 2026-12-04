@@ -299,6 +299,20 @@ const DB = (() => {
       return Object.keys(data).map((k) => data[k]);
     },
     /**
+     * 严格读取整表：IDB 读失败必须抛出，绝不能像 all() 那样退回 localStorage。
+     * 主状态（kv/userWords/srs）用它，避免把一次读取失败当成「空库」，随后整对象
+     * 回写覆盖掉磁盘上的历史进度。LS 模式（db==null）是合法降级，仍读 LS。
+     */
+    async allStrict(store) {
+      if (db) {
+        return (await txRun(store, 'readonly', (s) => s.getAll())) || [];
+      }
+      const data = lsRead(store);
+      if (!data) return [];
+      if (Array.isArray(data)) return data;
+      return Object.keys(data).map((k) => data[k]);
+    },
+    /**
      * 严格读取单条记录：IDB 读失败必须抛出，不能像 all() 那样退回 localStorage。
      * 场景库用它区分「没有这条记录」和「这次没读出来」，后者绝不能当成空库。
      */
@@ -314,6 +328,8 @@ const DB = (() => {
       return row ? row.value : null;
     },
     async put(store, val) {
+      // 只读镜像（另一个实例持有写租约）不落盘，避免整对象覆盖。
+      if (!ensureWriter()) return;
       // db 存在就只写 IDB：失败重试一次，仍失败抛出由上层提示，绝不降级写 LS
       if (db) {
         return idbWrite(() => txRun(store, 'readwrite', (s) => s.put(val)));
@@ -331,6 +347,7 @@ const DB = (() => {
       lsWriteOrThrow(store, obj);
     },
     async del(store, key) {
+      if (!ensureWriter()) return;
       if (db) {
         return idbWrite(() => txRun(store, 'readwrite', (s) => s.delete(key)));
       }
@@ -340,6 +357,7 @@ const DB = (() => {
       else { delete data[key]; lsWriteOrThrow(store, data); }
     },
     async clear(store) {
+      if (!ensureWriter()) return;
       if (db) {
         return idbWrite(() => txRun(store, 'readwrite', (s) => s.clear()));
       }
@@ -497,6 +515,9 @@ const SHELL_CACHE_PREFIX = 'wtp-shell-';
 function isAudioUrl(url) {
   try {
     const path = new URL(url).pathname;
+    // 索引（audio-neural/index.json）决定哪些词有发音，是 SW 预缓存文件，不是音频片段：
+    // 统计不能把它算进「已缓存 N 个音频」，清理更不能把它删掉，否则离线再开听音整轮不可用。
+    if (/\.json$/i.test(path)) return false;
     return path.includes('/audio-neural/') || path.includes('/audio/');
   } catch (e) { return false; }
 }
@@ -1340,6 +1361,54 @@ function filtersActive() {
 }
 
 /* ---------- 持久化 ---------- */
+/* 单写者租约：同一来源下可能同时打开多个 Word Desk（右侧栏多页签 / 整页 / 多窗口），
+   它们共享同一份 IndexedDB / localStorage。错题、统计、场景库都是整对象写入，若每个
+   实例各拿启动时的旧快照覆盖，就会吞掉对方刚写的数据。这里用 localStorage 租约保证
+   任一时刻只有一个实例可写，其余只浏览；持有者关闭或租约过期后其它实例可接管，接管时
+   先从磁盘重载，避免拿旧快照继续写。 */
+const WRITER_LEASE_KEY = LS_PREFIX + 'writer';
+const WRITER_LEASE_STALE_MS = 20000;
+const INSTANCE_ID = uid();
+let writerActive = null;   // null=尚未判定, true=本实例可写, false=只读镜像
+let pendingReload = false; // 刚接管写权，需要先重载磁盘状态
+let writerNoticeShown = false;
+function leaseDecision(lease, now, id, staleMs) {
+  if (!lease || typeof lease !== 'object') return 'claim';
+  if (lease.id === id) return 'claim';
+  const at = Number(lease.at);
+  if (!(at > 0) || now - at > staleMs) return 'claim';
+  return 'yield';
+}
+function readWriterLease() {
+  try { return JSON.parse(localStorage.getItem(WRITER_LEASE_KEY) || 'null'); } catch (e) { return null; }
+}
+function showWriterNotice() {
+  if (writerNoticeShown) return;
+  writerNoticeShown = true;
+  try { toast('Word Desk 已在另一个面板或窗口打开，此处仅浏览；请在主面板练习以保存进度。'); } catch (e) { /* ignore */ }
+}
+function ensureWriter() {
+  const now = Date.now();
+  if (leaseDecision(readWriterLease(), now, INSTANCE_ID, WRITER_LEASE_STALE_MS) === 'yield') {
+    writerActive = false;
+    showWriterNotice();
+    return false;
+  }
+  try {
+    localStorage.setItem(WRITER_LEASE_KEY, JSON.stringify({ id: INSTANCE_ID, at: now }));
+    const after = readWriterLease();
+    if (after && after.id && after.id !== INSTANCE_ID) { writerActive = false; showWriterNotice(); return false; }
+  } catch (e) { /* 隐私模式禁写 localStorage：无法协调，退回允许写 */ }
+  if (writerActive === false) pendingReload = true;
+  writerActive = true;
+  return true;
+}
+function releaseWriterLease() {
+  try {
+    const lease = readWriterLease();
+    if (lease && lease.id === INSTANCE_ID) localStorage.removeItem(WRITER_LEASE_KEY);
+  } catch (e) { /* ignore */ }
+}
 const pendingKV = {};
 let kvTimer = null;
 /* 写失败提示：3 秒内只报一次，避免一批写失败刷屏 */
@@ -1376,6 +1445,14 @@ function toastSaveFail(keys, error) {
 async function flushKV() {
   clearTimeout(kvTimer);
   kvTimer = null;
+  // 只读镜像不落盘；刚接管写权时先重载磁盘，丢掉镜像期间的旧快照，避免覆盖他人数据。
+  if (!ensureWriter()) return false;
+  if (pendingReload) {
+    pendingReload = false;
+    try { await loadState(); } catch (e) { /* 重载失败保留现状，下次再试 */ }
+    Object.keys(pendingKV).forEach((k) => delete pendingKV[k]);
+    return true;
+  }
   const keys = Object.keys(pendingKV);
   if (!keys.length) return flushPendingSrs();
   const batch = {};
@@ -1415,6 +1492,7 @@ function saveKV(key, value) {
 const pendingSrs = new Set();
 async function saveSrs(record) {
   const key = record && record.word;
+  if (!ensureWriter()) return false;
   try {
     await DB.put('srs', record);
     if (key) pendingSrs.delete(key);
@@ -1431,7 +1509,7 @@ function saveStats() { saveKV('stats', stats); saveKV('daily', daily); }
 
 async function loadState() {
   await DB.init();
-  const kvRows = await DB.all('kv');
+  const kvRows = await DB.allStrict('kv');
   const kv = {};
   kvRows.forEach((r) => { kv[r.key] = r.value; });
   if (kv.settings) settings = sanitizeBackupSettings(kv.settings);
@@ -1470,11 +1548,11 @@ async function loadState() {
       count: remoteWords.length
     };
   }
-  userWords = (await DB.all('userWords')).map((w) => makeWord(w, 'user')).filter(Boolean);
+  userWords = (await DB.allStrict('userWords')).map((w) => makeWord(w, 'user')).filter(Boolean);
   pasteList = kv.pasteList && Array.isArray(kv.pasteList.words) && kv.pasteList.words.length
     ? { words: kv.pasteList.words.slice(), createdAt: kv.pasteList.createdAt || Date.now() }
     : null;
-  const srsRows = await DB.all('srs');
+  const srsRows = await DB.allStrict('srs');
   srsMap = Object.create(null);
   srsRows.forEach((r) => { if (r && r.word) srsMap[r.word] = r; });
   events = ((await DB.all('events')) || []).sort((a, b) => (a.ts || 0) - (b.ts || 0)).slice(-CONFIG.maxEvents);
@@ -5074,7 +5152,7 @@ function bindEvents() {
       }
     } catch (e) { /* 场景模块不可用时不影响主页面保存 */ }
   }
-  window.addEventListener('pagehide', () => { flushSceneDraft(); clearPlayingState(); flushKV(); });
+  window.addEventListener('pagehide', () => { flushSceneDraft(); clearPlayingState(); flushKV(); releaseWriterLease(); });
   // 关页前仍有待写数据或场景处于暂存/未保存状态时，给出一次明确提示，
   // 避免用户以为已经保存而静默丢掉这一轮对话和草稿。
   window.addEventListener('beforeunload', (event) => {
