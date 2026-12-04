@@ -501,6 +501,9 @@ const SHELL_CACHE_PREFIX = 'wtp-shell-';
 function isAudioUrl(url) {
   try {
     const path = new URL(url).pathname;
+    // 索引（audio-neural/index.json）决定哪些词有发音，是 SW 预缓存文件，不是音频片段：
+    // 统计不能把它算进「已缓存 N 个音频」，清理更不能把它删掉，否则离线再开听音整轮不可用。
+    if (/\.json$/i.test(path)) return false;
     return path.includes('/audio-neural/') || path.includes('/audio/');
   } catch (e) { return false; }
 }

@@ -543,4 +543,18 @@ if (process.argv.includes('--serve')) {
     assert.ok(flush && /ensureWriter\(\)/.test(flush), 'flushKV must be gated by the lease')
     assert.ok(saveSrs && /ensureWriter\(\)/.test(saveSrs), 'saveSrs must be gated by the lease')
   })
+
+  // --- Fix 3: the neural index is not an audio fragment ---
+  test('audio cache filter excludes the neural index but keeps mp3 and legacy word caches', () => {
+    const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const fn = extractTopFunction(app, 'isAudioUrl')
+    assert.ok(fn, 'isAudioUrl must exist')
+    const sb = { URL }
+    vm.runInNewContext(fn + '\nthis.isAudioUrl=isAudioUrl;', sb)
+    const base = 'http://127.0.0.1:4321/wd/'
+    assert.equal(sb.isAudioUrl(base + 'audio-neural/words/able.mp3'), true, 'mp3 is audio')
+    assert.equal(sb.isAudioUrl(base + 'audio-neural/index.json'), false, 'the precached index must not be counted/cleared as audio')
+    assert.equal(sb.isAudioUrl(base + 'audio/w/able'), true, 'legacy per-word cache (no extension) is still audio')
+    assert.equal(sb.isAudioUrl(base + 'content/examples.json'), false)
+  })
 }
