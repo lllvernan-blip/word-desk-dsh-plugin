@@ -5726,7 +5726,15 @@ function initScrollbarHint() {
   document.addEventListener('mouseleave', () => root.classList.remove('edge-near'));
 }
 
+/* ---------- 嵌在宿主（DSH 面板）里：跟着宿主的宽度走 ----------
+   插件在 DSH 里是一个 iframe。独立打开时页面用居中的窄阅读列，
+   嵌在面板里时那套列宽会让窗口两侧看起来像被裁掉，这里先标记一下。 */
+function initEmbeddedHost() {
+  if (window.parent !== window) document.documentElement.classList.add('is-embedded');
+}
+
 async function init() {
+  initEmbeddedHost();
   initTheme();
   initScrollbarHint();
   await loadState();

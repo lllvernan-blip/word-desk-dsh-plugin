@@ -123,7 +123,8 @@
 html {
   -webkit-text-size-adjust: 100%;
   background: var(--paper);
-  scrollbar-gutter: stable both-edges;
+  /* 只在右侧留滚动条槽：both-edges 会在左边也切出一条空白，窗口两侧都像被裁掉 */
+  scrollbar-gutter: stable;
   /* 兜底：任何元素意外超宽都不让整页横向滑动（iOS 上放大后尤其明显） */
   overflow-x: clip;
 }
@@ -2639,3 +2640,13 @@ html.edge-near::-webkit-scrollbar-thumb:hover { background-color: color-mix(in s
   color: var(--ink);
 }
 .init-error-card p { margin: 8px 0 14px; color: var(--ink-2); font-size: 13px; word-break: break-word; }
+
+/* ---------- DSH 面板内嵌：内容跟着宿主宽度走 ----------
+   独立打开时练习页收在居中的窄列里；嵌在 DSH 面板里时这层列宽会让内容
+   在窗口两侧各留一条空白，看起来像被裁掉，这里改成铺满宿主给的宽度。 */
+html.is-embedded .views,
+html.is-embedded .view-practice,
+html.is-embedded body.is-session .view-practice,
+html.is-embedded body.is-session .train-sheet {
+  max-width: none;
+}

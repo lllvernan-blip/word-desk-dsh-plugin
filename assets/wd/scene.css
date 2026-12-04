@@ -1166,3 +1166,16 @@ body.scene-layer-open {
     justify-content: center;
   }
 }
+
+/* ---------- DSH 面板内嵌：对话层铺满宿主给的宽度 ----------
+   独立打开时对话层收在 880 的阅读列里；嵌在面板里时这条列宽会让顶栏
+   在窗口两侧各留一条空白，看起来像被裁掉，这里改成跟着宿主铺满。 */
+html.is-embedded .scene-layer-shell {
+  width: 100%;
+  max-width: none;
+}
+
+/* 面板很宽时气泡不要拉成一整行 */
+html.is-embedded .chat-msg .bubble {
+  max-width: min(84%, 760px);
+}
