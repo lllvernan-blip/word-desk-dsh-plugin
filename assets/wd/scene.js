@@ -1333,8 +1333,10 @@ function rephraseSystemPrompt(scene) {
   ].join('\n');
 }
 
-function isTransient(raw) {
-  return /超时|timeout|timed out|network|fetch|econnrefused|空回答|empty/i.test(str(raw));
+// 自动重试只针对网络抖动 / 空回答。明确的超时不再自动重试：Host 单次 170s，
+// 再自动重试一次会把一次失败拖到数分钟，像卡死；超时交给用户手动「继续回复」。
+function isAutoRetryable(raw) {
+  return /network|fetch|econnrefused|空回答|empty/i.test(String(raw == null ? '' : raw).trim());
 }
 
 function parseJson(text) {
@@ -1376,7 +1378,7 @@ async function askStructured(messages, maxTokens) {
       lastError = null;
     } catch (error) {
       lastError = error;
-      if (attempt === 0 && isTransient(error && error.message)) {
+      if (attempt === 0 && isAutoRetryable(error && error.message)) {
         retryReason = 'network';
         await new Promise((resolve) => setTimeout(resolve, 700));
         continue;

@@ -566,4 +566,55 @@ if (process.argv.includes('--serve')) {
     const scene = readFileSync(new URL('scene.js', SITE), 'utf8')
     assert.match(scene, /scene-layer-note">[^<]*模型/, 'the chat layer note must mention the model')
   })
+
+  // --- Fix 5: timeouts must settle, and auto-retry must not double a timeout ---
+  test('a stream that ignores abort still settles at the Host deadline', { timeout: 4000 }, async () => {
+    let route, rpc
+    apply({
+      effect: (fn) => fn(),
+      webServer: { getOrigin: () => ORIGIN, register(value) { route = value; return () => {} } },
+      connection: { [Symbol.for('cordis.original')]: { register(_ctx, _channel, handler) { rpc = handler; return () => {} } } },
+      llm: {
+        async *stream() {
+          yield { type: 'text-delta', index: 0, text: 'partial' }
+          await new Promise(() => {}) // never resolves, ignores the abort signal
+        },
+      },
+    }, {})
+    const res = {}
+    route.handler({ url: '/wd/bridge.js', method: 'GET' }, { writeHead(s, h) { Object.assign(res, { status: s, headers: h }) }, end(b) { res.body = b } })
+    const token = bridgeToken(res.body)
+    // Fire the Host's 170s deadline almost immediately so the test stays fast.
+    const realSetTimeout = global.setTimeout
+    global.setTimeout = (fn, ms, ...rest) => realSetTimeout(fn, ms === 170000 ? 20 : ms, ...rest)
+    try {
+      const answer = await rpc('complete', { token, origin: ORIGIN, prompt: 'hello', requestId: 'wd-hang' })
+      assert.equal(answer.ok, false)
+      assert.equal(answer.error.code, 'word-desk/timeout')
+      assert.equal(typeof answer.error.details.nextToken, 'string')
+    } finally {
+      global.setTimeout = realSetTimeout
+    }
+  })
+
+  test('the client guards the RPC with a fallback timeout so the queue cannot wedge', () => {
+    const client = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+    assert.match(client, /CLIENT_RPC_TIMEOUT_MS/)
+    assert.match(client, /function withTimeout\(/)
+    assert.match(client, /withTimeout\(ctx\.connection\.rpc\.call/)
+  })
+
+  test('explicit timeouts are not auto-retried; network blips and empty answers are', () => {
+    const scene = readFileSync(new URL('scene.js', SITE), 'utf8')
+    const fn = extractTopFunction(scene, 'isAutoRetryable')
+    assert.ok(fn, 'isAutoRetryable must exist')
+    const sb = {}
+    vm.runInNewContext(fn + '\nthis.isAutoRetryable=isAutoRetryable;', sb)
+    assert.equal(sb.isAutoRetryable('model call timed out'), false)
+    assert.equal(sb.isAutoRetryable('模型响应超时，请重试'), false)
+    assert.equal(sb.isAutoRetryable('fetch failed'), true)
+    assert.equal(sb.isAutoRetryable('模型返回了空回答'), true)
+    const ask = extractTopFunction(scene, 'askStructured')
+    assert.ok(ask && /isAutoRetryable\(/.test(ask), 'askStructured must use the narrowed predicate')
+  })
 }
