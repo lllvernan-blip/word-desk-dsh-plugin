@@ -64,9 +64,6 @@
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-llm": {
       "optional": true
-    },
-    "@deepseek-ai/schemastery": {
-      "optional": true
     }
   }
 }

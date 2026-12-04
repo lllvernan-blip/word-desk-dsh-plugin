@@ -447,5 +447,9 @@ if (process.argv.includes('--serve')) {
       assert.match(name, /^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*\.json$/)
     }
     assert.ok(existsSync(new URL('../icon.svg', import.meta.url)))
+    // The Host half imports schemastery unconditionally, so it must not be
+    // declared as an optional peer.
+    assert.ok(manifest.peerDependencies['@deepseek-ai/schemastery'])
+    assert.equal(manifest.peerDependenciesMeta?.['@deepseek-ai/schemastery'], undefined)
   })
 }
