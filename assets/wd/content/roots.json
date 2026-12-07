@@ -1,5 +1,5 @@
 {
- "version": "2026.11.28.1",
+ "version": "2026.11.28.2",
  "meta": {
   "generatedAt": "2026-11-28T07:18:44.000Z",
   "source": "seed roots.json + builtin words + tools/build-roots.py",
@@ -1003,7 +1003,7 @@
   },
   "leg2": {
    "id": "leg2",
-   "form": "leg2",
+   "form": "leg",
    "variants": [
     "leg",
     "legal",
@@ -1166,7 +1166,7 @@
   },
   "man2": {
    "id": "man2",
-   "form": "man2",
+   "form": "man",
    "variants": [
     "man"
    ],
