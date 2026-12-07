@@ -25,11 +25,13 @@ DeepSeek Harness 的背单词插件。在 DSH 里以同源 iframe 打开一个�
 - `cordis.patch.yml` — 插件的 profile 补丁，声明往宿主里插入 `word-desk-bridge` 这一行
 - `package.json` — 包元数据、`dsh` 字段（bundle patch / client 平台）、scripts、`files` 白名单
 - `scripts/pack.mjs` — 打包分发件：`npm pack`、逐文件核对、校验本机痕迹、出 sha256
+- `tools/check-drift.mjs` — 跨仓漂移检查：比对插件与源仓 word-desk 的词库、词根表、图标等副本
 - `test/harness.mjs` — 从 `assets/wd/` 真实源码里抽函数文本进 vm 跑，其余测试共用
 - `test/sw-baseline.mjs` — Host 半的主测试：路由、令牌、桥接、模型解析、插件行配置
 - `test/web-data.mjs` — 词库与音频索引的数据完整性
 - `test/web-scene.mjs` — 场景练习的纯逻辑（词形、整词匹配、完成度、复习合并）
 - `test/docs.mjs` — 本文件与 README 的腐化检查：路径、命令、版本号、文件清单
+- `test/drift-check.mjs` — 漂移检查脚本自身的契约：三类结论与退出码
 - `assets/wd/index.html` — 练习站入口页
 - `assets/wd/app.js` — 练习站主程序
 - `assets/wd/scene.js` — 场景对话
@@ -48,7 +50,7 @@ DeepSeek Harness 的背单词插件。在 DSH 里以同源 iframe 打开一个�
 
 | 动了什么 | 必须一起改 | 谁会发现 |
 | --- | --- | --- |
-| 新增或删除 `lib/` `test/` `scripts/` 下的文件 | 上面的文件地图 | `test/docs.mjs` |
+| 新增或删除 `lib/` `test/` `scripts/` `tools/` 下的文件 | 上面的文件地图 | `test/docs.mjs` |
 | `package.json` 的 `version` | README 里所有 tgz 文件名 | `test/docs.mjs` |
 | `package.json` 的 scripts | README 里点名的每条命令 | `test/docs.mjs` |
 | 加入新的第三方数据、音频、声库 | `NOTICE.md` + `THIRD_PARTY_LICENSES.md` | 人工，没有自动闸门 |
@@ -74,6 +76,7 @@ DeepSeek Harness 的背单词插件。在 DSH 里以同源 iframe 打开一个�
 ## 常见任务
 
 - **跑全部测试**：`npm run test:all`
+- **查跨仓漂移**：`npm run check:drift`，源仓默认找同级的 `../word-desk`，也可 `npm run check:drift -- --source <路径>`；源仓不在场就跳过并退出 0
 - **打分发件**：`npm run pack:plugin`，产物在 `dist/`
 - **改词库**：`assets/wd/words-core.js` 是生成物，重新生成后要重新应用文件头记的四条手改备忘
 - **发版**：改 `version` → 跑 `test:all` → `pack:plugin` → 提交 → 推送 → 把新 tgz 发给用的人

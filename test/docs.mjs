@@ -46,7 +46,7 @@ function sourceFiles() {
       out.push(rel)
     }
   }
-  for (const dir of ['lib', 'test', 'scripts']) walk(dir)
+  for (const dir of ['lib', 'test', 'scripts', 'tools']) walk(dir)
   return out
 }
 
@@ -66,7 +66,7 @@ test('every source file has a line in the file map', () => {
 })
 
 test('the map does not keep a line for a file that was deleted', () => {
-  const listed = mappedPaths().filter((p) => /^(lib|test|scripts)\//.test(p))
+  const listed = mappedPaths().filter((p) => /^(lib|test|scripts|tools)\//.test(p))
   const actual = new Set(sourceFiles())
   const stale = listed.filter((p) => !actual.has(p))
   assert.deepEqual(stale, [], 'AGENTS.md still lists removed files: ' + stale.join(', '))
@@ -118,7 +118,7 @@ test('relative links in the docs resolve', () => {
 test('the file map stays in the order a newcomer would walk it', () => {
   // Not a style rule: the map's job is to answer "what is this file" in one
   // scan, and a shuffled map is a map nobody reads twice.
-  const listed = mappedPaths().filter((p) => /^(lib|test|scripts)\//.test(p))
+  const listed = mappedPaths().filter((p) => /^(lib|test|scripts|tools)\//.test(p))
   assert.ok(listed.length >= 6, 'the file map lists too little to be useful')
   assert.ok(
     listed.every((p) => !p.startsWith('/') && !p.includes('..')),

@@ -133,6 +133,7 @@ dsh plugin --profile web add github:lllvernan-blip/word-desk-dsh-plugin
 | `assets/wd/` | Word Desk 静态站点与单词音频（3,419 个文件，约 15.4 MB） |
 | `cordis.patch.yml` | bundle patch：只插入 `word-desk-bridge`，不带模型默认值 |
 | `scripts/pack.mjs` | 可重复执行的打包与校验脚本，产物在 `dist/` |
+| `tools/check-drift.mjs` | 跨仓漂移检查：比对插件与源仓 word-desk 的词库、词根表、图标等副本 |
 | `package.json` | `dsh` 字段声明 bundle 与 client |
 | `test/` | 测试套件与源码抽取工具 |
 
@@ -177,6 +178,20 @@ npm run test:all   # 上面几套一起跑，CI 用的就是这个
 `test/harness.mjs` 从 `assets/wd/` 的真实源码里把函数文本抽出来，放进裸 vm 上下文执行，所以被测的是会上线的那份代码，不是另写一份复刻实现。
 
 `npm run smoke` 会用真实端口起 Host 路由（优先 4321），留给手动浏览器验证。
+
+### 跨仓漂移检查
+
+插件里的词表、词根表、图标等是从独立站源仓 word-desk 手工复制过来的，复制动作没有记录，源仓改了插件没跟只能靠人记得核。这个脚本替人做这件事：
+
+```sh
+npm run check:drift                                  # 源仓默认找同级的 ../word-desk
+npm run check:drift -- --source /path/to/word-desk   # 或直接给路径
+WORD_DESK_SOURCE=/path/to/word-desk npm run check:drift
+```
+
+输出分三类：一致、漂移（应当一致却不一致）、有意分叉（两边各自实现，只提示不算错）。退出码：0 表示没有漂移（源仓不在场时会说明并跳过），1 表示查到了漂移，2 表示命令行用错了。
+
+脚本只读：不写任何文件，不同步任何东西。查到的漂移要不要把源仓的 dist 追平，由你自己决定。
 
 改动推上去后 GitHub Actions 会跑 `npm run test:all`，见 `.github/workflows/test.yml`。
 
