@@ -13,7 +13,7 @@ DeepSeek Harness 的背单词插件。在 DSH 里以同源 iframe 打开一个�
 - **Host 半** `lib/index.js` — 注册 `/wd/` 静态路由、签发一次性令牌、把页面发来的对话转给 `ctx.llm.stream`，并解析该用哪个 provider/model。
 - **浏览器半** `lib/client.js` — 在 DSH 里注册三个入口（右侧栏页签、顶栏按钮、左侧栏整页），把页面装进 iframe，并代理页面与 Host 之间的消息。
 
-`assets/wd/` 是练习站本体，从 Word Desk 网页版原样带入，改它等于改网页版。
+`assets/wd/` 是练习站本体，最初从 Word Desk 网页版带入，此后两边已各自演进、出现分叉（`app.js` 差 1000 多行、`styles.css` 差 290 多行），改插件这边不会再同步回网页版。共享内容（如词根表 `content/roots.json` 与 `roots-data.js`）需要按需手动同步，同步后同步更新 `content/manifest.json` 里的 `roots.version` / `roots.count`，并升 `sw.js` 的缓存版本，否则用户拿不到新表。
 
 ## 文件地图
 

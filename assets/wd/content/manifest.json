@@ -4,8 +4,8 @@
   "note": "内置词库已升级为 400 精选 + ECDICT 核心 3000（words-core.js，随外壳离线缓存）；启动时仍请求 ./content/manifest.json，版本比本地缓存新时拉取 sources 词表与 roots 词根表，任何一步失败都静默回退内置副本。",
   "roots": {
     "url": "./roots.json",
-    "version": "2026.11.03.3",
-    "count": 74,
+    "version": "2026.11.28.1",
+    "count": 120,
     "note": "词根表 + 词条切分（教学层），内置副本在 ./roots-data.js"
   },
   "sources": [
