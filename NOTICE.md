@@ -47,7 +47,7 @@ ECDICT 的 MIT 许可证要求保留版权声明和许可声明。完整 MIT 文
 
 以下数据由本项目自己的处理管线生成，不引用外部词库的许可义务，但其中词条仍源自 ECDICT（见第一节）：
 
-- `assets/wd/content/roots.json`、`assets/wd/roots-data.js` — 词根释义与切分结果，由独立站 word-desk 的 `tools/build-roots.py` 生成（该脚本在 word-desk 仓库内），本仓库从 `word-desk/dist/content/roots.json` 与 `word-desk/dist/roots-data.js` 同步而来
+- `assets/wd/content/roots.json`、`assets/wd/roots-data.js` — 词根释义与切分结果。词根释义、变体表与同形异源注释由本项目人工编订，词条切分由 word-desk 仓库的 `tools/build-roots.py` 按规则自动生成（以该仓库的种子 roots.json 为底）；本仓库从 `word-desk/dist/content/roots.json` 与 `word-desk/dist/roots-data.js` 同步而来
 - `assets/wd/content/examples.json` — 例句
 - `assets/wd/content/sensitive.json` — 屏蔽词表
 - `assets/wd/icons/*.png` — 应用图标
