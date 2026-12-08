@@ -1,0 +1,24 @@
+#!/bin/sh
+# 提交前只扫明文凭据。各仓库自己的全量检查另说，这里只管「别把密钥提交进去」。
+#
+# 安装（每个克隆各做一次）：git config core.hooksPath .githooks
+# 卸载：git config --unset core.hooksPath
+set -u
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+cd "$root" || exit 1
+
+NODE=""
+if command -v node >/dev/null 2>&1; then
+  NODE=$(command -v node)
+else
+  for p in "$HOME/.local/opt/node/bin/node" "/opt/homebrew/bin/node" "/usr/local/bin/node"; do
+    if [ -x "$p" ]; then NODE="$p"; break; fi
+  done
+fi
+if [ -z "$NODE" ]; then
+  echo "pre-commit: 找不到 node，跳过凭据扫描（装上 Node 后提交会自动恢复检查）。" >&2
+  exit 0
+fi
+
+exec "$NODE" tools/secret-scan.mjs --quiet
