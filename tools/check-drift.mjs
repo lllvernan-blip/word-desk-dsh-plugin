@@ -268,9 +268,12 @@ function resolveSource(explicit) {
   else if (fromEnv) candidates.push(resolve(fromEnv))
   else {
     // A worktree lives one level deeper than the repo it belongs to, so look
-    // a few levels up for a sibling checkout of the source repo.
+    // a few levels up for a sibling checkout of the source repo. Inside the
+    // word-desk kit the site repo sits at ../site rather than ../word-desk.
+    candidates.push(resolve(REPO, '../site'))
     candidates.push(resolve(REPO, '../word-desk'))
     candidates.push(resolve(REPO, '../../word-desk'))
+    candidates.push(resolve(REPO, '../../site'))
     candidates.push(resolve(REPO, '../../../word-desk'))
   }
   for (const candidate of candidates) {
