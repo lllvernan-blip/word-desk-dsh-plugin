@@ -119,14 +119,15 @@ function storagePage(shared, id) {
     Date: class extends Date { static now() { return clock.now } },
     uid: (() => { let seq = 0; return () => id + '-' + (++seq) })(),
     window: { dispatchEvent: (e) => events.push(e), WordDeskScenes: shared.scenes, addEventListener: (name, fn) => { listeners[name] = fn } },
-    flushDraft() {}, clearPlayingState() {},
+    // pagehide hands the scene module its chance to write, as env.js does for the real page.
+    flushDraft() { if (shared.scenes && shared.scenes.flush) shared.scenes.flush() }, clearPlayingState() {},
     $: () => null, location: { reload: () => events.push({ type: 'reload' }) },
-    snapshotLocalState: () => ({}), restoreLocalState() {}, rollbackBackupWrites() {},
+    snapshotLocalState: () => ({}), restoreLocalState() {}, rollbackBackupWrites() {}, track() {},
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail } },
     toast: (text) => notices.push(text),
     setTimeout: () => 1, clearTimeout() {},
     setInterval: (fn) => { if (shared.heartbeats) shared.heartbeats.push(fn); return 1 },
-    pruneStoredEvents() {}, sanitizeBackupSettings: (x) => x, normalizeDaily: (x) => x || {},
+    pruneStoredEvents() {}, sanitizeBackupSettings: (x) => x, normalizeDaily: (x) => x || {}, esc: (x) => String(x),
     isPlainObject: (x) => x && typeof x === 'object', normalizeEnglish: (x) => x,
     dateKey: () => '2026-12-09', makeWord: (x) => x,
     ENV: {}, VOICE: {}, FEATURES: {}, BUILTIN_VERSION: 'test', DAILY_NEW_MAX: 15,
@@ -138,13 +139,22 @@ function storagePage(shared, id) {
     /^const DB = \(\(\) => \{[\s\S]*?^\}\)\(\);/m.exec(app)[0],
     persistence,
     /^  window.addEventListener\('pagehide'.*$/m.exec(app)[0],
+    /^const FSRS = \(\(\) => \{[\s\S]*?^\}\)\(\);/m.exec(app)[0],
+    extractTopFunction(app, 'normalizeSrsRecord'), extractTopFunction(app, 'normalizeWrongEntry'),
     extractTopFunction(app, 'buildProgressPayload'), extractTopFunction(app, 'clearAllLocalData'), extractTopFunction(app, 'applyBackup'),
-    'this.api={DB, loadState, ensureWriter, releaseWriterLease, saveKV, flushKV, saveSrs, buildProgressPayload, clearAllLocalData, applyBackup, pendingKV, pendingSrs, setSrs(r){srsMap[r.word]=r}, getSrs(){return srsMap}};',
+    extractTopFunction(app, 'parseBackup'), extractTopFunction(app, 'normalizePendingKV'), extractTopFunction(app, 'backupPreviewHTML'),
+    'this.api={DB, loadState, ensureWriter, releaseWriterLease, saveKV, flushKV, saveSrs, buildProgressPayload, parseBackup, backupPreviewHTML, clearAllLocalData, applyBackup, pendingKV, pendingSrs,'
+    + ' setSrs(r){srsMap[r.word]=r}, getSrs(){return srsMap}, setStats(v){stats=v}, getStats(){return stats}, setDaily(v){daily=v}, getDaily(){return daily}};',
   ].join('\n'), sb)
   return { ...sb.api, notices, events, pagehide: () => listeners.pagehide() }
 }
 
-function sceneStorage(storeApi) {
+// The part of the scene module's public surface that a page talks to. flushNow,
+// persistLibrary and hasUnsaved are the shipped code. reloadStore stands in by the
+// shipped contract: its real body needs normalizeLibrary and the legacy migration,
+// and without unsaved in-memory content it re-reads the library from the store and
+// reports what it could not read.
+function sceneStorage(storeApi, library) {
   const notices = { removed: 0 }
   const sb = makeSandbox({
     window: { WordDeskStore: storeApi },
@@ -156,10 +166,34 @@ function sceneStorage(storeApi) {
     'let persistChain=Promise.resolve(), draftTimer=null;',
     extractTopFunction(src, 'persistLibrary'), extractTopFunction(src, 'flushNow'), extractTopFunction(src, 'loadLibrary'),
     /^function clearUnsavedNotice.*$/m.exec(src)[0],
-    "cache.loaded=true; cache.readState='ok'; cache.library={scenes:[{id:'draft',draft:'keep me',chats:[]}]};",
-    `this.api={cache, persistLibrary, flushNow, loadLibrary, exportDraft: ${/^  exportDraft: (.*),$/m.exec(src)?.[1] || '() => undefined'}};`,
+    `cache.loaded=true; cache.readState='ok'; cache.library=clone(${JSON.stringify(library || { scenes: [{ id: 'draft', draft: 'keep me', chats: [] }] })});`,
+    'this.reloadStandIn = async () => {'
+    + ' if (cache.dirty || state.storageFails > 0) return { state: cache.readState, error: cache.readError };'
+    + ' const raw = await store().get(LIB_KEY);'
+    + ' const ok = !!raw && raw.version === 1 && Array.isArray(raw.scenes) && !!raw.migration && typeof raw.migration === "object" && !Array.isArray(raw.migration);'
+    + ' if (ok) { cache.library = clone(raw); cache.loaded = true; cache.readState = "ok"; cache.readError = ""; }'
+    + ' else { cache.readState = "failed"; cache.readError = "unrecognized-format"; cache.loaded = false; }'
+    + ' return { state: cache.readState, error: cache.readError };'
+    + '};',
+    `this.api={cache, persistLibrary, flushNow, loadLibrary, flush: flushNow, exportDraft: ${/^  exportDraft: (.*),$/m.exec(src)?.[1] || '() => undefined'},`
+    + ` hasUnsaved: ${/^  hasUnsaved: (.*)$/m.exec(src)[1]}, reloadStore: reloadStandIn};`,
   ].join('\n'), sb)
   return { ...sb.api, notices }
+}
+
+const sceneLibrary = (draft, updatedAt) => ({ version: 1, updatedAt: updatedAt || 0, migration: { doneAt: 0, sources: { v1: null, v2: null } },
+  scenes: [{ id: 'draft', title: 'Draft', words: [], chats: [], draft }] })
+
+// A page whose scene module reads and writes that page's own kv store.
+async function scenePage(shared, id, library) {
+  const storeApi = {}, scene = sceneStorage(storeApi, library)
+  const page = storagePage(Object.assign({}, shared, { scenes: scene }), id)
+  Object.assign(storeApi, {
+    get: (key) => page.DB.getStrict('kv', key),
+    set: (key, value) => { page.saveKV(key, value); return page.flushKV().then((ok) => ok !== false) },
+  })
+  await page.loadState()
+  return Object.assign(page, { scene })
 }
 
 const api = sandbox.api
@@ -435,6 +469,83 @@ test('denied wipe and backup import cannot discard pending drafts or erase fallb
   assert.equal(await a.DB.getStrict('kv', 'keep'), 42)
   await assert.rejects(() => b.applyBackup({}), /刷新|只读|写权/)
   assert.equal(b.pendingKV.stats?.answered, 8)
+})
+
+for (const backend of ['ls', 'idb']) {
+  test(`${backend}: backup import on a new page brings back unsaved KV drafts and the scene library`, async () => {
+    const shared = { storage: memoryStorage(), idb: backend === 'idb' ? memoryIDB() : undefined }
+    // The page that lost its write right: the scene edit and the KV draft exist only in memory.
+    const stale = await scenePage(shared, 'stale', sceneLibrary('unsaved edit'))
+    await stale.DB.put('kv', { key: 'sceneLibrary.v1', value: sceneLibrary('as saved') })
+    stale.releaseWriterLease()
+    stale.saveKV('sceneReview.v1', { items: ['cat'] })
+    const payload = plain(await stale.buildProgressPayload())
+    assert.deepEqual(payload.data.pendingKV, { 'sceneReview.v1': { items: ['cat'] } })
+    assert.equal(payload.data.sceneLibrary.scenes[0].draft, 'unsaved edit')
+
+    // The same browser after a reload: none of that reached disk yet.
+    const fresh = await scenePage(shared, 'fresh', sceneLibrary('as saved'))
+    assert.equal(await fresh.DB.getStrict('kv', 'sceneReview.v1'), null)
+    await fresh.applyBackup(fresh.parseBackup(payload))
+    assert.deepEqual(plain(await fresh.DB.getStrict('kv', 'sceneReview.v1')), { items: ['cat'] })
+    assert.equal((await fresh.DB.getStrict('kv', 'sceneLibrary.v1')).scenes[0].draft, 'unsaved edit')
+    // The import reloads the page, and the unload flush writes the in-memory library,
+    // so memory must already hold what was imported.
+    fresh.pagehide()
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(fresh.scene.cache.library.scenes[0].draft, 'unsaved edit')
+    assert.equal((await fresh.DB.getStrict('kv', 'sceneLibrary.v1')).scenes[0].draft, 'unsaved edit')
+  })
+}
+
+test('backup import keeps higher stats and daily counts on the new page even when the backup holds them as drafts', async () => {
+  const shared = { storage: memoryStorage() }
+  const stale = storagePage(shared, 'stale')
+  await stale.loadState()
+  stale.setStats({ answered: 4 }); stale.setDaily({ '2026-12-09': { answers: 4 } })
+  stale.saveKV('stats', stale.getStats()); stale.saveKV('daily', stale.getDaily()); stale.releaseWriterLease()
+  const payload = plain(await stale.buildProgressPayload())
+  assert.deepEqual(payload.data.pendingKV.stats, { answered: 4 })
+  const fresh = storagePage(shared, 'fresh')
+  await fresh.loadState()
+  fresh.setStats({ answered: 9 }); fresh.setDaily({ '2026-12-09': { answers: 9 } })
+  await fresh.DB.put('kv', { key: 'stats', value: { answered: 9 } })
+  await fresh.DB.put('kv', { key: 'daily', value: { '2026-12-09': { answers: 9 } } })
+  await fresh.applyBackup(fresh.parseBackup(payload))
+  assert.equal((await fresh.DB.getStrict('kv', 'stats')).answered, 9)
+  assert.equal((await fresh.DB.getStrict('kv', 'daily'))['2026-12-09'].answers, 9)
+})
+
+test('backup import keeps a scene library the page saved after the backup was taken', async () => {
+  const fresh = await scenePage({ storage: memoryStorage() }, 'fresh', sceneLibrary('newer here'))
+  await fresh.DB.put('kv', { key: 'sceneLibrary.v1', value: sceneLibrary('newer here', Date.now() + 60000) })
+  const backup = { app: 'word-desk', schemaVersion: 1, exportedAt: new Date().toISOString(), data: { sceneLibrary: sceneLibrary('from the backup') } }
+  await fresh.applyBackup(fresh.parseBackup(backup))
+  assert.equal((await fresh.DB.getStrict('kv', 'sceneLibrary.v1')).scenes[0].draft, 'newer here')
+  assert.equal(fresh.scene.cache.library.scenes[0].draft, 'newer here')
+  assert.ok(fresh.notices.some((text) => /场景库没恢复：本机有更新或没保存的场景/.test(text)), 'the result says the scene library was left alone')
+})
+
+test('backup import does not install a scene library the scene module cannot read', async () => {
+  const fresh = await scenePage({ storage: memoryStorage() }, 'fresh', sceneLibrary('kept'))
+  await fresh.DB.put('kv', { key: 'sceneLibrary.v1', value: sceneLibrary('kept') })
+  const backup = { app: 'word-desk', schemaVersion: 1, exportedAt: new Date().toISOString(),
+    data: { pendingKV: { 'sceneReview.v1': { items: ['cat'] } }, sceneLibrary: { version: 1, scenes: 'not a list' } } }
+  await fresh.applyBackup(fresh.parseBackup(backup))
+  assert.equal((await fresh.DB.getStrict('kv', 'sceneLibrary.v1')).scenes[0].draft, 'kept')
+  assert.equal(fresh.scene.cache.library.scenes[0].draft, 'kept')
+  assert.deepEqual(plain(await fresh.DB.getStrict('kv', 'sceneReview.v1')), { items: ['cat'] }, 'an unreadable library must not block the other drafts')
+  assert.ok(fresh.notices.some((text) => /场景库没恢复：备份里的场景库读不出来/.test(text)), 'the result says the scene library was not installed')
+})
+
+test('backup preview counts the scene drafts and the unsaved changes the import brings back', async () => {
+  const page = storagePage({ storage: memoryStorage() }, 'preview')
+  const html = page.backupPreviewHTML(page.parseBackup({ app: 'word-desk', schemaVersion: 1,
+    data: { pendingKV: { 'sceneReview.v1': { items: [] }, markLog: {} }, sceneLibrary: sceneLibrary('draft') } }))
+  assert.match(html, /场景草稿 <b>1<\/b> 条/)
+  assert.match(html, /未落盘改动 <b>2<\/b> 项/)
+  const older = page.backupPreviewHTML(page.parseBackup({ app: 'word-desk', schemaVersion: 1, data: {} }))
+  assert.doesNotMatch(older, /场景草稿|未落盘改动/, 'a backup without either field says nothing about them')
 })
 
 for (const method of ['persistLibrary', 'flushNow']) {

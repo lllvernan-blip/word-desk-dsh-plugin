@@ -1543,11 +1543,33 @@ function parseBackup(raw) {
     stats: isPlainObject(d.stats) ? d.stats : {},
     pasteList: isPlainObject(d.pasteList) && Array.isArray(d.pasteList.words) && d.pasteList.words.length
       ? { words: d.pasteList.words.map((x) => normalizeEnglish(x)).filter(Boolean), createdAt: Number(d.pasteList.createdAt) || Date.now() }
-      : null
+      : null,
+    pendingKV: normalizePendingKV(d.pendingKV),
+    sceneLibrary: isPlainObject(d.sceneLibrary) ? JSON.parse(JSON.stringify(d.sceneLibrary)) : null
   };
 }
 
+// 导出页没落盘的键值草稿，按键原样带回；__ 开头是存储层的内部键，不收。
+function normalizePendingKV(raw) {
+  const out = {};
+  if (!isPlainObject(raw)) return out;
+  Object.keys(raw).forEach((key) => { if (key && key.indexOf('__') !== 0) out[key] = raw[key]; });
+  return JSON.parse(JSON.stringify(out));
+}
+
 let pendingBackup = null;
+
+function backupPreviewHTML(b) {
+  const when = b.exportedAt ? b.exportedAt.replace('T', ' ').slice(0, 16) : '未知时间';
+  const extra = [];
+  const scenes = b.sceneLibrary && Array.isArray(b.sceneLibrary.scenes) ? b.sceneLibrary.scenes.length : 0;
+  const drafts = Object.keys(b.pendingKV).length;
+  if (scenes) extra.push(`场景草稿 <b>${scenes}</b> 条`);
+  if (drafts) extra.push(`未落盘改动 <b>${drafts}</b> 项`);
+  return `<p>备份导出时间：<b>${esc(when)}</b>${b.appVersion ? ` · 应用版本 ${esc(b.appVersion)}` : ''}</p>`
+    + `<p>将合并恢复：<b>${b.userWords.length}</b> 个自建词条 · <b>${b.srs.length}</b> 条复习记录 · <b>${b.wrongBook.length}</b> 个错题 · <b>${b.blocked.length}</b> 个屏蔽词${extra.length ? '；另带回' + extra.join('、') : ''}。</p>`
+    + '<p>同词取较新的记录，不删除本机更新的数据；场景库同理，本机更新的或本页没保存的场景不会被替换。恢复完成后页面会自动重载。</p>';
+}
 
 async function handleBackupFile(file) {
   if (!file) return;
@@ -1558,9 +1580,7 @@ async function handleBackupFile(file) {
     let raw;
     try { raw = JSON.parse(await file.text()); } catch (e) { throw new Error('JSON 解析失败：文件可能已损坏或被截断'); }
     pendingBackup = parseBackup(raw);
-    const b = pendingBackup;
-    const when = b.exportedAt ? b.exportedAt.replace('T', ' ').slice(0, 16) : '未知时间';
-    $('backupPreview').innerHTML = `<p>备份导出时间：<b>${esc(when)}</b>${b.appVersion ? ` · 应用版本 ${esc(b.appVersion)}` : ''}</p><p>将合并恢复：<b>${b.userWords.length}</b> 个自建词条 · <b>${b.srs.length}</b> 条复习记录 · <b>${b.wrongBook.length}</b> 个错题 · <b>${b.blocked.length}</b> 个屏蔽词。</p><p>同词取较新的记录，不删除本机更新的数据；恢复完成后页面会自动重载。</p>`;
+    $('backupPreview').innerHTML = backupPreviewHTML(pendingBackup);
     $('backupModal').hidden = false;
   } catch (e) {
     pendingBackup = null;
@@ -1578,7 +1598,8 @@ function snapshotLocalState() {
     settings: Object.assign({}, settings), blockedOrder: blockedOrder.slice(), userWords: userWords.slice(),
     srsMap: Object.assign(Object.create(null), srsMap), wrongBook: wrongBook.slice(),
     daily: JSON.parse(JSON.stringify(daily)), stats: Object.assign({}, stats),
-    pasteList: pasteList ? { words: pasteList.words.slice(), createdAt: pasteList.createdAt } : null
+    pasteList: pasteList ? { words: pasteList.words.slice(), createdAt: pasteList.createdAt } : null,
+    markLog: JSON.parse(JSON.stringify(markLog)), markReportAt: Object.assign({}, markReportAt)
   };
 }
 function restoreLocalState(snap) {
@@ -1588,6 +1609,7 @@ function restoreLocalState(snap) {
   Object.keys(daily).forEach((k) => delete daily[k]); Object.assign(daily, snap.daily);
   Object.keys(stats).forEach((k) => delete stats[k]); Object.assign(stats, snap.stats);
   pasteList = snap.pasteList;
+  markLog = snap.markLog; markReportAt = snap.markReportAt;
 }
 async function rollbackBackupWrites(ops) {
   for (const op of ops.slice().reverse()) {
@@ -1607,6 +1629,7 @@ async function applyBackup(b) {
   if (!await flushKV()) throw writerConflict();
   clearTimeout(kvTimer);
   const snap = snapshotLocalState(), revert = [];
+  let sceneNote = '';
   try {
     const blockedSet = new Set(blockedOrder), nextBlocked = blockedOrder.slice();
     (Array.isArray(b.blocked) ? b.blocked : []).forEach((k) => { if (!blockedSet.has(k)) { blockedSet.add(k); nextBlocked.push(k); } });
@@ -1666,13 +1689,49 @@ async function applyBackup(b) {
     }
     await DB.put('kv', { key: 'settings', value: b.settings }); revert.push({ store: 'kv', key: 'settings', prev: snap.settings });
     Object.assign(settings, b.settings);
+
+    // 导出页没落盘的内容。错题、设置、统计、屏蔽词、粘贴列表在上面已按各自的合并规则恢复，
+    // 不整份覆盖；其余键原样写回。
+    const kvRows = {};
+    (await DB.allStrict('kv')).forEach((row) => { if (row && typeof row.key === 'string') kvRows[row.key] = row.value; });
+    const drafts = Object.assign({}, b.pendingKV);
+    ['blocked', 'wrong', 'settings', 'stats', 'daily', 'pasteList'].forEach((key) => { delete drafts[key]; });
+    const scenes = window.WordDeskScenes, sceneKey = 'sceneLibrary.v1';
+    const sceneAPI = scenes && ['flush', 'hasUnsaved', 'reloadStore'].every((name) => typeof scenes[name] === 'function') ? scenes : null;
+    const sceneLib = sceneAPI ? (b.sceneLibrary || drafts[sceneKey] || null) : null;
+    delete drafts[sceneKey];
+    if (sceneLib) {
+      // 本机库的时间戳先比再落盘：落盘会把时间戳刷成现在。本机库更新、或本页还有没保存的场景，都不动它。
+      const local = kvRows[sceneKey], exportedAt = Date.parse(b.exportedAt) || 0;
+      const localNewer = !!local && exportedAt > 0 && (Number(local.updatedAt) || 0) > exportedAt;
+      try { await sceneAPI.flush(); } catch (e) {}
+      if (localNewer || sceneAPI.hasUnsaved()) sceneNote = '场景库没恢复：本机有更新或没保存的场景，本页的保持不变';
+      else drafts[sceneKey] = sceneLib;
+    }
+    for (const key of Object.keys(drafts)) {
+      await DB.put('kv', { key, value: drafts[key] });
+      revert.push({ store: 'kv', key, prev: kvRows[key] === undefined ? null : kvRows[key] });
+      if (key === 'markLog') markLog = drafts[key];
+      else if (key === 'markReportAt') markReportAt = drafts[key];
+    }
+    if (sceneLib && drafts[sceneKey]) {
+      // 场景模块读不回这份库就撤回：磁盘上不留一份读不出的库，内存里也还是原来那份。
+      let info = null;
+      try { info = await sceneAPI.reloadStore(true); } catch (e) {}
+      if (!info || info.state !== 'ok') {
+        const prev = kvRows[sceneKey];
+        if (prev === undefined) await DB.del('kv', sceneKey); else await DB.put('kv', { key: sceneKey, value: prev });
+        try { await sceneAPI.reloadStore(true); } catch (e) {}
+        sceneNote = '场景库没恢复：备份里的场景库读不出来，本机的保持不变';
+      }
+    }
   } catch (e) {
     restoreLocalState(snap);
     await rollbackBackupWrites(revert);
     throw e;
   }
   track('backup_import_ok', { userWords: (b.userWords || []).length, srs: (b.srs || []).length });
-  toast('恢复完成，页面即将重载');
+  toast('恢复完成，页面即将重载' + (sceneNote ? '。' + sceneNote : ''));
   setTimeout(() => location.reload(), 300);
 }
 
