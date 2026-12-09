@@ -1709,7 +1709,10 @@ async function applyBackup(b) {
       if (localNewer || hadUnsaved) sceneNote = '场景库没恢复：本机有更新或没保存的场景，本页的保持不变';
       else drafts[sceneKey] = sceneLib;
     }
+    // 这些键没有能比的新旧时间戳，或只跟导出那台设备有关：本机已有值就不让备份覆盖。
+    const keepLocal = new Set(['markLog', 'markReportAt', 'sceneReview.v1', 'audioProbe']);
     for (const key of Object.keys(drafts)) {
+      if (keepLocal.has(key) && kvRows[key] !== undefined) continue;
       await DB.put('kv', { key, value: drafts[key] });
       revert.push({ store: 'kv', key, prev: kvRows[key] === undefined ? null : kvRows[key] });
       if (key === 'markLog') markLog = drafts[key];

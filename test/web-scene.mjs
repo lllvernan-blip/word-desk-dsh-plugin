@@ -549,6 +549,19 @@ test('backup import does not install a scene library the scene module cannot rea
   assert.ok(fresh.notices.some((text) => /场景库没恢复：备份里的场景库读不出来/.test(text)), 'the result says the scene library was not installed')
 })
 
+test('backup import does not overwrite local marks or device probes', async () => {
+  const fresh = storagePage({ storage: memoryStorage() }, 'fresh');
+  await fresh.loadState();
+  await fresh.DB.put('kv', { key: 'markLog', value: { q1: [{ at: 9 }] } });
+  await fresh.DB.put('kv', { key: 'audioProbe', value: { local: true } });
+  const backup = { app: 'word-desk', schemaVersion: 1, exportedAt: new Date().toISOString(),
+    data: { pendingKV: { markLog: { q1: [{ at: 1 }] }, audioProbe: { remote: true }, sceneReview: { items: ['cat'] } } } };
+  await fresh.applyBackup(fresh.parseBackup(backup));
+  assert.deepEqual(plain(await fresh.DB.getStrict('kv', 'markLog')), { q1: [{ at: 9 }] }, 'local marks win');
+  assert.deepEqual(plain(await fresh.DB.getStrict('kv', 'audioProbe')), { local: true }, 'device probe does not travel');
+  assert.deepEqual(plain(await fresh.DB.getStrict('kv', 'sceneReview')), { items: ['cat'] }, 'a key the page lacks still comes back');
+});
+
 test('backup preview counts the scene drafts and the unsaved changes the import brings back', async () => {
   const page = storagePage({ storage: memoryStorage() }, 'preview')
   const html = page.backupPreviewHTML(page.parseBackup({ app: 'word-desk', schemaVersion: 1,
