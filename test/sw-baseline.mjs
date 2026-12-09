@@ -132,7 +132,57 @@ function createCustomHost(options = {}) {
 const bridgeToken = (body) => /let token = "([0-9a-f]{16,})"/.exec(String(body))?.[1]
 const askWith = (token) => ({ token, origin: ORIGIN, prompt: 'hello' })
 
-function createWorker() {
+function deferred() {
+  let resolve
+  const promise = new Promise((r) => { resolve = r })
+  return { promise, resolve }
+}
+const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+// Execute the shipped client with only React lifecycle/DOM and RPC transport stubbed.
+function mountClient(host, options = {}) {
+  let registration, cleanup, onMessage, panel
+  const posted = [], calls = [], timers = new Map()
+  let timerId = 0, refreshes = 0
+  const frameWindow = { postMessage: (msg) => posted.push(msg) }
+  const React = {
+    createElement(type, props, ...children) {
+      if (type === 'iframe') props.ref.current = { contentWindow: frameWindow }
+      return { type, props, children }
+    },
+    useRef: (current) => ({ current }),
+    useEffect: (fn) => { cleanup = fn() },
+  }
+  const window = {
+    location: { origin: ORIGIN },
+    __ModuleLoader__: { load: (value) => { registration = value } },
+    addEventListener: (_name, fn) => { onMessage = fn },
+    removeEventListener: () => { onMessage = null },
+  }
+  vm.runInNewContext(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), {
+    window, console,
+    setTimeout: (fn) => { timers.set(++timerId, fn); return timerId },
+    clearTimeout: (id) => timers.delete(id),
+    fetch: async () => { refreshes++; return { ok: true, text: async () => `let token = "${host.token()}"` } },
+  })
+  registration.factory(() => React).apply({
+    sidebarRightTabs: { register() {} },
+    slots: {
+      inject: (_name, fn) => fn(),
+      register: (slot, component) => { if (slot.name === 'main') panel = component },
+    },
+    connection: { rpc: { call: (channel, endpoint, body) => {
+      assert.equal(channel, '/wd-bridge')
+      calls.push({ endpoint, body })
+      return options.call ? options.call(endpoint, body) : host.call(endpoint, body)
+    } } },
+  })
+  panel()
+  const send = (data, event = {}) => onMessage?.({ source: frameWindow, origin: ORIGIN, data: { ...data, type: 'word-desk-dsh:' + data.type }, ...event })
+  return { send, posted, calls, timers, unmount: () => cleanup(), get refreshes() { return refreshes } }
+}
+
+function createWorker(options = {}) {
   const handlers = {}
   const state = { precache: [], deleted: [], intercepted: [] }
   const cache = { async addAll(requests) { state.precache = requests.map((r) => r.url) }, async put() {}, async match() { return undefined } }
@@ -143,15 +193,15 @@ function createWorker() {
     clients: { claim() {} },
   }
   const caches = {
-    open: async () => cache,
+    open: options.open || (async () => cache),
     keys: async () => ['wtp-shell-v1', 'other-plugin', 'wtp-audio-v3'],
-    match: async () => undefined,
+    match: options.match || (async () => undefined),
     delete: async (name) => { state.deleted.push(name); return true },
   }
   vm.runInNewContext(readFileSync(new URL('sw.js', SITE), 'utf8'), {
     self, caches, URL, Response,
     Request: class { constructor(url) { this.url = url } },
-    fetch: async () => new Response('ok'),
+    fetch: options.fetch || (async () => new Response('ok')),
   })
   const fetch = (path) => handlers.fetch({ request: { method: 'GET', url: ORIGIN + path, headers: new Headers() }, waitUntil() {}, respondWith() { state.intercepted.push(path) } })
   return { handlers, state, fetch }
@@ -405,6 +455,114 @@ if (process.argv.includes('--serve')) {
     assert.equal(started, 1, 'a cancelled request must not be retried')
     assert.equal(typeof answer.error.details.nextToken, 'string', 'the page must still get its next token')
     assert.equal((await rpc('complete', { token: answer.error.details.nextToken, origin: ORIGIN, prompt: 'hello' })).ok, true)
+  })
+
+  for (const action of ['cancel', 'timeout', 'unmount']) {
+    test(`client-to-Host ${action} aborts the actual stream without retry`, async () => {
+      const started = deferred(), finish = deferred()
+      let signal, starts = 0
+      const host = createCustomHost({
+        agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'test' }) },
+        llm: { async *stream(options) {
+          starts++; signal = options.signal; started.resolve()
+          await finish.promise
+          yield { type: 'text-delta', text: 'done' }
+        } },
+      })
+      const client = mountClient(host), token = host.token()
+      client.send({ type: 'ready', token })
+      client.send({ type: 'ask', token, requestId: 'client-' + action, prompt: 'hello' })
+      await started.promise
+      try {
+        if (action === 'cancel') client.send({ type: 'cancel', requestId: 'client-' + action })
+        if (action === 'timeout') [...client.timers.values()][0]()
+        if (action === 'unmount') client.unmount()
+        await settle()
+        assert.equal(signal.aborted, true, 'the client request ID must reach the Host cancellation registry')
+      } finally { finish.resolve(); await settle(); client.unmount() }
+      assert.equal(starts, 1)
+    })
+  }
+
+  test('unmount discards asks still queued before RPC dispatch', async () => {
+    const host = createCustomHost({ agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'test' }) } })
+    const client = mountClient(host), token = host.token()
+    client.send({ type: 'ready', token })
+    client.send({ type: 'ask', token, requestId: 'queued', prompt: 'hello' })
+    client.unmount()
+    await settle()
+    assert.equal(host.calls.length, 0)
+    assert.equal(client.calls.length, 0)
+  })
+
+  test('a trusted expired token refreshes once and reaches the real Host', async () => {
+    const host = createCustomHost({ agentDefaultModel: { currentSelection: () => ({ provider: 'test', model: 'test' }) } })
+    const client = mountClient(host), token = host.token()
+    // Consuming the token produces the same Host bad-token response as expiration.
+    await host.ask({ token })
+    client.send({ type: 'ready', token })
+    client.send({ type: 'ask', token, requestId: 'expired', prompt: 'hello' })
+    await settle()
+    assert.equal(client.refreshes, 1)
+    assert.equal(client.posted.find((m) => m.type.endsWith(':answer'))?.text, 'ok')
+    assert.equal(host.calls.length, 2)
+    client.unmount()
+  })
+
+  test('wrong initial tokens and untrusted sources never obtain fresh credentials', async () => {
+    const host = createCustomHost(), client = mountClient(host)
+    client.send({ type: 'ready', token: host.token() })
+    client.send({ type: 'ask', token: 'wrong', requestId: 'wrong', prompt: 'hello' })
+    client.send({ type: 'ask', token: 'wrong', requestId: 'foreign', prompt: 'hello' }, { origin: 'http://evil.example' })
+    client.send({ type: 'ask', token: 'wrong', requestId: 'source', prompt: 'hello' }, { source: {} })
+    await settle()
+    assert.equal(client.refreshes, 0)
+    assert.equal(client.calls.length, 0)
+    client.unmount()
+  })
+
+  test('a second bad-token response is not retried again', async () => {
+    const host = createCustomHost()
+    const client = mountClient(host, { call: async () => ({ ok: false, error: { code: 'word-desk/bad-token' } }) })
+    const token = host.token()
+    client.send({ type: 'ready', token })
+    client.send({ type: 'ask', token, requestId: 'expired-twice', prompt: 'hello' })
+    await settle()
+    assert.equal(client.refreshes, 1)
+    assert.equal(client.calls.length, 2)
+    assert.equal(client.posted.filter((m) => m.type.endsWith(':error')).length, 1)
+    client.unmount()
+  })
+
+  for (const path of ['/wd/app.js', '/wd/audio-neural/words/able.mp3']) {
+    test(`SW caches ${path} after the returned response body is consumed`, async () => {
+      const opened = deferred(), writes = [], waits = []
+      const worker = createWorker({ open: () => opened.promise, fetch: async () => new Response('fresh') })
+      let response
+      worker.handlers.fetch({ request: new Request(ORIGIN + path), respondWith: (p) => { response = p }, waitUntil: (p) => waits.push(p) })
+      assert.equal(await (await response).text(), 'fresh')
+      opened.resolve({ put: async (_req, res) => { writes.push(await res.text()) } })
+      await Promise.all(waits); await settle()
+      assert.deepEqual(writes, ['fresh'], 'clone must happen before an asynchronous cache open')
+      assert.ok(waits.length > 0, 'cache work must extend the event lifetime')
+    })
+  }
+
+  test('SW cache-first hit owns its background network update until cache put completes', async () => {
+    const network = deferred(), opened = deferred(), waits = [], writes = []
+    const worker = createWorker({
+      match: async () => new Response('cached'), fetch: () => network.promise, open: () => opened.promise,
+    })
+    let response
+    worker.handlers.fetch({ request: new Request(ORIGIN + '/wd/content/sensitive.json'), respondWith: (p) => { response = p }, waitUntil: (p) => waits.push(p) })
+    assert.equal(await (await response).text(), 'cached')
+    try { assert.ok(waits.length > 0, 'the cache hit must not leave its refresh detached') }
+    finally {
+      network.resolve(new Response('updated'))
+      opened.resolve({ put: async (_req, res) => writes.push(await res.text()) })
+      await Promise.all(waits); await settle()
+    }
+    assert.deepEqual(writes, ['updated'])
   })
 
   test('activation removes only older Word Desk shell caches', async () => {

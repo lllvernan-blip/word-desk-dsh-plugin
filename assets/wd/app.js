@@ -167,6 +167,9 @@ const DB = (() => {
   };
   let db = null;
   const mode = { current: 'idb' };
+  const GENERATION_KEY = '__writerGeneration';
+  const LS_GENERATION_KEY = LS_PREFIX + 'generation';
+  let generation, writeChain = Promise.resolve();
 
   function lsRead(store) {
     try { const raw = localStorage.getItem(LS_PREFIX + store); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
@@ -222,6 +225,45 @@ const DB = (() => {
     });
   }
 
+  // The generation check and mutation share one IDB transaction, including when
+  // Web Locks or localStorage are unavailable. Never rebase an already loaded page.
+  function guardedTransaction(store, run) {
+    return new Promise((resolve, reject) => {
+      const t = db.transaction(store === 'kv' ? ['kv'] : ['kv', store], 'readwrite');
+      const meta = t.objectStore('kv'), next = uid();
+      let error = null;
+      t.oncomplete = () => { generation = next; resolve(); };
+      t.onabort = () => reject(error || t.error || new Error('idb transaction aborted'));
+      t.onerror = () => { error = error || t.error; };
+      const req = meta.get(GENERATION_KEY);
+      req.onsuccess = () => {
+        try {
+          if (!ensureWriter() || generation === undefined || (req.result ? req.result.value : null) !== generation) throw writerConflict();
+          run(t.objectStore(store));
+          meta.put({ key: GENERATION_KEY, value: next });
+        } catch (e) { error = e; t.abort(); }
+      };
+    });
+  }
+  function write(store, idbRun, lsRun) {
+    const run = () => {
+      if (!ensureWriter()) throw writerConflict();
+      if (db) return idbWrite(() => guardedTransaction(store, idbRun));
+      if (generation === undefined || localStorage.getItem(LS_GENERATION_KEY) !== generation) throw writerConflict();
+      const next = uid();
+      // Reserve a generation before the synchronous fallback mutation. A failed
+      // data write may invalidate other snapshots, but cannot hide a partial write.
+      localStorage.setItem(LS_GENERATION_KEY, next);
+      generation = next;
+      return lsRun();
+    };
+    const locked = () => typeof navigator !== 'undefined' && navigator.locks && navigator.locks.request
+      ? navigator.locks.request(DB_NAME + ':write', run) : run();
+    const next = writeChain.then(locked, locked);
+    writeChain = next.catch(() => {});
+    return next;
+  }
+
   return {
     mode,
     async init() {
@@ -236,8 +278,12 @@ const DB = (() => {
       return lsRows(store);
     },
     async allStrict(store) {
-      if (db) return (await txRun(store, 'readonly', (s) => s.getAll())) || [];
-      return lsRows(store);
+      const rows = db ? (await txRun(store, 'readonly', (s) => s.getAll())) || [] : lsRows(store);
+      if (store === 'kv' && generation === undefined) {
+        const meta = rows.find((row) => row && row.key === GENERATION_KEY);
+        generation = db ? (meta ? meta.value : null) : localStorage.getItem(LS_GENERATION_KEY);
+      }
+      return rows;
     },
     async getStrict(store, key) {
       const rows = db ? ((await txRun(store, 'readonly', (s) => s.getAll())) || []) : lsRows(store);
@@ -245,31 +291,29 @@ const DB = (() => {
       return row ? row.value : null;
     },
     async put(store, val) {
-      if (!ensureWriter()) return;
-      if (db) return idbWrite(() => txRun(store, 'readwrite', (s) => s.put(val)));
-      if (store === 'events') {
-        const arr = lsRead(store) || [];
-        const i = arr.findIndex((x) => x && x.id === val.id);
-        if (i >= 0) arr[i] = val; else arr.push(val);
-        lsWriteOrThrow(store, arr.slice(-CONFIG.maxEvents));
-        return;
-      }
-      const obj = lsRead(store) || {};
-      obj[keyOf(store, val)] = val;
-      lsWriteOrThrow(store, obj);
+      return write(store, (s) => s.put(val), () => {
+        if (store === 'events') {
+          const arr = lsRead(store) || [];
+          const i = arr.findIndex((x) => x && x.id === val.id);
+          if (i >= 0) arr[i] = val; else arr.push(val);
+          lsWriteOrThrow(store, arr.slice(-CONFIG.maxEvents));
+          return;
+        }
+        const obj = lsRead(store) || {};
+        obj[keyOf(store, val)] = val;
+        lsWriteOrThrow(store, obj);
+      });
     },
     async del(store, key) {
-      if (!ensureWriter()) return;
-      if (db) return idbWrite(() => txRun(store, 'readwrite', (s) => s.delete(key)));
-      const data = lsRead(store);
-      if (!data) return;
-      if (Array.isArray(data)) lsWriteOrThrow(store, data.filter((x) => x.id !== key));
-      else { delete data[key]; lsWriteOrThrow(store, data); }
+      return write(store, (s) => s.delete(key), () => {
+        const data = lsRead(store);
+        if (!data) return;
+        if (Array.isArray(data)) lsWriteOrThrow(store, data.filter((x) => x.id !== key));
+        else { delete data[key]; lsWriteOrThrow(store, data); }
+      });
     },
     async clear(store) {
-      if (!ensureWriter()) return;
-      if (db) return idbWrite(() => txRun(store, 'readwrite', (s) => s.clear()));
-      lsWriteOrThrow(store, store === 'events' ? [] : {});
+      return write(store, (s) => s.clear(), () => lsWriteOrThrow(store, store === 'events' ? [] : {}));
     },
     async putMany(store, list) {
       for (const item of list) await this.put(store, item);
@@ -745,7 +789,7 @@ const filtersActive = () => !!(filters.q || filters.pos || filters.letter || fil
 const WRITER_LEASE_KEY = LS_PREFIX + 'writer';
 const WRITER_LEASE_STALE_MS = 20000;
 const INSTANCE_ID = uid();
-let writerActive = null, pendingReload = false, writerNoticeShown = false;
+let writerActive = null, writerNoticeShown = false;
 
 function leaseDecision(lease, now, id, staleMs) {
   if (!lease || typeof lease !== 'object' || lease.id === id) return 'claim';
@@ -753,33 +797,44 @@ function leaseDecision(lease, now, id, staleMs) {
   return (!(at > 0) || now - at > staleMs) ? 'claim' : 'yield';
 }
 function readWriterLease() {
-  try { return JSON.parse(localStorage.getItem(WRITER_LEASE_KEY) || 'null'); } catch (e) { return null; }
+  try { return JSON.parse(localStorage.getItem(WRITER_LEASE_KEY) || 'null'); } catch (e) { return undefined; }
 }
 function showWriterNotice() {
   if (writerNoticeShown) return;
   writerNoticeShown = true;
-  try { toast('Word Desk 已在另一个面板或窗口打开，此处仅浏览；请在主面板练习以保存进度。'); } catch (e) {}
+  try { toast('此页已失去写权，仅保留内存草稿；请先导出备份，再刷新页面继续。'); } catch (e) {}
+}
+function writerConflict() {
+  writerActive = false; showWriterNotice();
+  return new Error('此页为只读：写权或数据快照已失效，请先导出备份，再刷新页面继续');
 }
 function ensureWriter() {
-  const now = Date.now();
-  if (leaseDecision(readWriterLease(), now, INSTANCE_ID, WRITER_LEASE_STALE_MS) === 'yield') {
-    writerActive = false; showWriterNotice(); return false;
+  if (writerActive === false) return false;
+  const now = Date.now(), lease = readWriterLease();
+  const lost = writerActive === true && lease !== undefined
+    && (!lease || lease.id !== INSTANCE_ID || now - Number(lease.at) > WRITER_LEASE_STALE_MS);
+  if (lost || leaseDecision(lease, now, INSTANCE_ID, WRITER_LEASE_STALE_MS) === 'yield') {
+    writerConflict(); return false;
   }
   try {
     localStorage.setItem(WRITER_LEASE_KEY, JSON.stringify({ id: INSTANCE_ID, at: now }));
     const after = readWriterLease();
     if (after && after.id && after.id !== INSTANCE_ID) { writerActive = false; showWriterNotice(); return false; }
   } catch (e) {}
-  if (writerActive === false) pendingReload = true;
   writerActive = true;
   return true;
 }
 function releaseWriterLease() {
+  writerActive = false;
   try { const l = readWriterLease(); if (l && l.id === INSTANCE_ID) localStorage.removeItem(WRITER_LEASE_KEY); } catch (e) {}
 }
 
+// Keep an uninterrupted single page writable; a suspended/expired page must refresh.
+setInterval(() => { if (writerActive === true) ensureWriter(); }, 5000);
+
 const pendingKV = {};
 let kvTimer = null, saveFailTimer = null, kvFailCount = 0;
+let kvFlushChain = Promise.resolve();
 const KV_LABELS = {
   wrong: '错题本', settings: '设置', stats: '统计', daily: '每日进度',
   markLog: '标记记录', markReportAt: '标记状态', blocked: '屏蔽词',
@@ -804,26 +859,27 @@ function toastSaveFail(keys, error) {
 async function flushKV() {
   clearTimeout(kvTimer);
   kvTimer = null;
-  if (!ensureWriter()) return false;
-  if (pendingReload) {
-    pendingReload = false;
-    try { await loadState(); } catch (e) {}
-    Object.keys(pendingKV).forEach((k) => delete pendingKV[k]);
-    return true;
-  }
-  const keys = Object.keys(pendingKV);
-  if (!keys.length) return flushPendingSrs();
-  const batch = {};
-  keys.forEach((k) => { batch[k] = pendingKV[k]; delete pendingKV[k]; });
-  try {
-    for (const k of keys) await DB.put('kv', { key: k, value: batch[k] });
-    try { window.dispatchEvent(new CustomEvent('worddesk:storage-ok', { detail: { keys } })); } catch (e) {}
-    return flushPendingSrs();
-  } catch (e) {
-    keys.forEach((k) => { if (!(k in pendingKV)) pendingKV[k] = batch[k]; });
-    toastSaveFail(keys, e);
-    return false;
-  }
+  const run = async () => {
+    if (!ensureWriter()) { toastSaveFail(Object.keys(pendingKV), writerConflict()); return false; }
+    const keys = Object.keys(pendingKV);
+    if (!keys.length) return flushPendingSrs();
+    const batch = {};
+    keys.forEach((k) => { batch[k] = pendingKV[k]; });
+    try {
+      for (const k of keys) {
+        await DB.put('kv', { key: k, value: batch[k] });
+        if (pendingKV[k] === batch[k]) delete pendingKV[k];
+      }
+      try { window.dispatchEvent(new CustomEvent('worddesk:storage-ok', { detail: { keys } })); } catch (e) {}
+      return flushPendingSrs();
+    } catch (e) {
+      toastSaveFail(keys, e);
+      return false;
+    }
+  };
+  const next = kvFlushChain.then(run, run);
+  kvFlushChain = next;
+  return next;
 }
 
 const pendingSrs = new Set();
@@ -844,7 +900,8 @@ function saveKV(key, value) {
 }
 async function saveSrs(record) {
   const key = record && record.word;
-  if (!ensureWriter()) return false;
+  if (key) pendingSrs.add(key);
+  if (!ensureWriter()) { toastSaveFail([], writerConflict()); return false; }
   try { await DB.put('srs', record); if (key) pendingSrs.delete(key); return true; }
   catch (e) { if (key) pendingSrs.add(key); toastSaveFail(); return false; }
 }
@@ -854,6 +911,7 @@ const saveStats = () => { saveKV('stats', stats); saveKV('daily', daily); };
 
 async function loadState() {
   await DB.init();
+  ensureWriter();
   const kvRows = await DB.allStrict('kv');
   const kv = {};
   kvRows.forEach((r) => { kv[r.key] = r.value; });
@@ -1350,7 +1408,8 @@ const FIRST_BACKUP_HINT_KEY = 'wd-backup-export-hint-v1';
 const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
 async function buildProgressPayload() {
-  const srsRecords = await DB.all('srs');
+  // Export this page's snapshot, including refused SRS writes, not another tab's state.
+  const srsRecords = Object.values(srsMap);
   return {
     app: 'word-desk', kind: 'backup', schemaVersion: BACKUP_SCHEMA, appVersion: CONFIG.version, exportedAt: new Date().toISOString(),
     data: {
@@ -1360,7 +1419,9 @@ async function buildProgressPayload() {
         examTags: w.examTags, lemma: w.lemma, exchange: w.exchange, confidence: w.confidence, affixConfidence: w.affixConfidence,
         createdAt: w.createdAt, updatedAt: w.updatedAt
       })),
-      srs: srsRecords, wrongBook, blocked: blockedOrder.slice(), settings: Object.assign({}, settings), daily, stats, pasteList
+      srs: srsRecords, wrongBook, blocked: blockedOrder.slice(), settings: Object.assign({}, settings), daily, stats, pasteList,
+      pendingKV: JSON.parse(JSON.stringify(pendingKV)),
+      sceneLibrary: window.WordDeskScenes && window.WordDeskScenes.exportDraft ? window.WordDeskScenes.exportDraft() : null
     },
     summary: { userWords: userWords.length, srsRecords: srsRecords.length, wrongWords: wrongBook.length, blocked: blockedOrder.length, dailyDays: Object.keys(daily).length }
   };
@@ -1543,8 +1604,8 @@ async function rollbackBackupWrites(ops) {
 }
 
 async function applyBackup(b) {
+  if (!await flushKV()) throw writerConflict();
   clearTimeout(kvTimer);
-  Object.keys(pendingKV).forEach((k) => delete pendingKV[k]);
   const snap = snapshotLocalState(), revert = [];
   try {
     const blockedSet = new Set(blockedOrder), nextBlocked = blockedOrder.slice();
@@ -2953,8 +3014,9 @@ async function clearAllLocalData() {
   if (btn) { btn.disabled = true; btn.textContent = '正在清除…'; }
   try {
     clearTimeout(kvTimer);
+    for (const store of ['kv', 'userWords', 'srs', 'events']) await DB.clear(store);
     Object.keys(pendingKV).forEach((k) => delete pendingKV[k]);
-    for (const store of ['kv', 'userWords', 'srs', 'events']) { try { await DB.clear(store); } catch (e) {} }
+    pendingSrs.clear();
     try {
       const keys = [];
       for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && (k.startsWith('wtp.') || k.startsWith('wd-'))) keys.push(k); }
@@ -2989,7 +3051,7 @@ function bindEvents() {
   const flushDraft = () => { if (ENV.flushDraft) ENV.flushDraft(); };
 
   window.addEventListener('blur', clearPlayingState);
-  window.addEventListener('pagehide', () => { flushDraft(); clearPlayingState(); flushKV(); releaseWriterLease(); });
+  window.addEventListener('pagehide', () => { flushDraft(); clearPlayingState(); flushKV().finally(releaseWriterLease); });
   window.addEventListener('beforeunload', (e) => {
     const unsaved = Object.keys(pendingKV).length > 0 || pendingSrs.size > 0 || !!(ENV.hasUnsaved && ENV.hasUnsaved());
     if (!unsaved) return;

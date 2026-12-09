@@ -30,6 +30,138 @@ vm.runInContext(assemble([
   + ' sceneComplete, sceneHasDialog, sceneEngaged, normalizeWords, normalizeReview, mergeReviewItems };',
 ]), sandbox)
 
+// Shared memory only: no user IndexedDB/localStorage and no browser network.
+function memoryStorage() {
+  const data = new Map()
+  return { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, String(v)), removeItem: (k) => data.delete(k) }
+}
+function memoryLocks() {
+  let chain = Promise.resolve()
+  return { request(_name, fn) { const next = chain.then(fn); chain = next.catch(() => {}); return next } }
+}
+function memoryIDB() {
+  const rows = new Map(['kv', 'srs', 'userWords', 'events'].map((s) => [s, new Map()]))
+  let chain = Promise.resolve(), hold = null
+  const idb = {
+    rows,
+    pauseWrite() {
+      let release, started
+      const gate = new Promise((r) => { release = r })
+      const reached = new Promise((r) => { started = r })
+      hold = { gate, started }
+      return { release, reached }
+    },
+    open() {
+      const req = {}
+      queueMicrotask(() => { req.result = db; req.onsuccess() })
+      return req
+    },
+  }
+  const db = {
+    objectStoreNames: { contains: () => true },
+    transaction(names, mode) {
+      const writable = mode === 'readwrite', paused = writable ? hold : null
+      if (writable) hold = null
+      let pending = 0, begun = false, aborted = false, finish, local
+      const done = new Promise((r) => { finish = r })
+      const operations = []
+      const tx = {
+        abort() { aborted = true; tx.error = new Error('aborted'); tx.onabort?.(); finish() },
+        objectStore(name) {
+          const request = (fn) => {
+            const req = {}; pending++
+            const run = () => queueMicrotask(() => {
+              if (aborted) return
+              req.result = fn(local.get(name)); req.onsuccess?.(); pending--
+              complete()
+            })
+            if (begun) run(); else operations.push(run)
+            return req
+          }
+          return {
+            getAll: () => request((store) => [...store.values()].map((row) => structuredClone(row))),
+            get: (key) => request((store) => structuredClone(store.get(key))),
+            put: (row) => request((store) => { store.set(row.key ?? row.lower ?? row.word ?? row.id, structuredClone(row)) }),
+            delete: (key) => request((store) => store.delete(key)),
+            clear: () => request((store) => store.clear()),
+          }
+        },
+      }
+      let completing = false
+      const complete = () => {
+        if (pending || aborted || completing) return
+        completing = true
+        setImmediate(async () => {
+          if (paused) { paused.started(); await paused.gate }
+          if (aborted) return
+          if (writable) for (const [name, store] of local) rows.set(name, store)
+          tx.oncomplete?.(); finish()
+        })
+      }
+      const begin = () => {
+        local = new Map([...rows].map(([name, store]) => [name, new Map([...store].map(([k, v]) => [k, structuredClone(v)]))]))
+        begun = true; operations.forEach((run) => run()); complete()
+        return done
+      }
+      chain = chain.then(begin)
+      return tx
+    },
+  }
+  return idb
+}
+function storagePage(shared, id) {
+  const app = readSite('app.js')
+  const notices = [], events = [], listeners = {}
+  const clock = shared.clock || { now: 100000 }
+  const sb = makeSandbox({
+    localStorage: shared.storage, indexedDB: shared.idb,
+    navigator: shared.locks ? { locks: shared.locks } : {},
+    Date: class extends Date { static now() { return clock.now } },
+    uid: (() => { let seq = 0; return () => id + '-' + (++seq) })(),
+    window: { dispatchEvent: (e) => events.push(e), WordDeskScenes: shared.scenes, addEventListener: (name, fn) => { listeners[name] = fn } },
+    flushDraft() {}, clearPlayingState() {},
+    $: () => null, location: { reload: () => events.push({ type: 'reload' }) },
+    snapshotLocalState: () => ({}), restoreLocalState() {}, rollbackBackupWrites() {},
+    CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail } },
+    toast: (text) => notices.push(text),
+    setTimeout: () => 1, clearTimeout() {},
+    setInterval: (fn) => { if (shared.heartbeats) shared.heartbeats.push(fn); return 1 },
+    pruneStoredEvents() {}, sanitizeBackupSettings: (x) => x, normalizeDaily: (x) => x || {},
+    isPlainObject: (x) => x && typeof x === 'object', normalizeEnglish: (x) => x,
+    dateKey: () => '2026-12-09', makeWord: (x) => x,
+    ENV: {}, VOICE: {}, FEATURES: {}, BUILTIN_VERSION: 'test', DAILY_NEW_MAX: 15,
+  })
+  const persistence = app.slice(app.indexOf('const WRITER_LEASE_KEY'), app.indexOf('/* ---------- 词缀拆解'))
+  vm.runInContext([
+    "const LS_PREFIX='wtp.ls.', DB_NAME='wtp.db.v3', CONFIG={maxEvents:1200}, BACKUP_SCHEMA=1;",
+    "let srsMap={}, settings={}, stats={}, daily={}, wrongBook=[], blockedOrder=[], blockedWords=new Set(), markLog={}, markReportAt={}, userWords=[], remoteWords=[], pasteList=null, events=[], contentInfo={};",
+    /^const DB = \(\(\) => \{[\s\S]*?^\}\)\(\);/m.exec(app)[0],
+    persistence,
+    /^  window.addEventListener\('pagehide'.*$/m.exec(app)[0],
+    extractTopFunction(app, 'buildProgressPayload'), extractTopFunction(app, 'clearAllLocalData'), extractTopFunction(app, 'applyBackup'),
+    'this.api={DB, loadState, ensureWriter, releaseWriterLease, saveKV, flushKV, saveSrs, buildProgressPayload, clearAllLocalData, applyBackup, pendingKV, pendingSrs, setSrs(r){srsMap[r.word]=r}, getSrs(){return srsMap}};',
+  ].join('\n'), sb)
+  return { ...sb.api, notices, events, pagehide: () => listeners.pagehide() }
+}
+
+function sceneStorage(storeApi) {
+  const notices = { removed: 0 }
+  const sb = makeSandbox({
+    window: { WordDeskStore: storeApi },
+    document: { querySelectorAll: () => [{ remove: () => notices.removed++ }] },
+    state: { storageFails: 0 },
+  })
+  vm.runInContext([
+    extractConstLine(src, 'LIB_KEY'), extractConstLine(src, 'clone'), extractConstLine(src, 'store'), extractConstLine(src, 'cache'),
+    'let persistChain=Promise.resolve(), draftTimer=null;',
+    extractTopFunction(src, 'persistLibrary'), extractTopFunction(src, 'flushNow'), extractTopFunction(src, 'loadLibrary'),
+    /^function clearUnsavedNotice.*$/m.exec(src)[0],
+    "cache.loaded=true; cache.readState='ok'; cache.library={scenes:[{id:'draft',draft:'keep me',chats:[]}]};",
+    `this.api={cache, persistLibrary, flushNow, loadLibrary, exportDraft: ${/^  exportDraft: (.*),$/m.exec(src)?.[1] || '() => undefined'}};`,
+  ].join('\n'), sb)
+  return { ...sb.api, notices }
+}
+
 const api = sandbox.api
 
 test('the scene helpers all lifted out of the bundle', () => {
@@ -153,4 +285,186 @@ test('mergeReviewItems keeps the newest record per word and sorts newest first',
   assert.equal(merged[0].scene, 'pets', 'the newer record wins')
   assert.equal(merged[1].word, 'dog')
   assert.equal(merged[0].at, 30)
+})
+
+for (const backend of ['ls', 'idb']) {
+  test(`${backend}: a yielded page never takes over and keeps KV/SRS drafts for export`, async () => {
+    const shared = { storage: memoryStorage(), idb: backend === 'idb' ? memoryIDB() : undefined, locks: memoryLocks() }
+    const a = storagePage(shared, 'a'), b = storagePage(shared, 'b')
+    await a.loadState(); a.ensureWriter()
+    await b.loadState()
+    b.saveKV('stats', { answered: 7 })
+    b.setSrs({ word: 'cat', due: 123 })
+    assert.equal(await b.saveSrs(b.getSrs().cat), false)
+    assert.equal(await b.flushKV(), false)
+    a.releaseWriterLease()
+    assert.equal(await b.flushKV(), false, 'yield is permanent until refresh, not a reload-and-drop success')
+    assert.deepEqual(plain(b.pendingKV.stats), { answered: 7 })
+    assert.equal(b.pendingSrs.has('cat'), true)
+    assert.deepEqual(plain((await b.buildProgressPayload()).data.srs), [{ word: 'cat', due: 123 }])
+    assert.ok(b.notices.some((text) => /刷新/.test(text)), 'the user must be told to export and refresh')
+  })
+
+  test(`${backend}: every refused DB mutation rejects rather than claiming success`, async () => {
+    const shared = { storage: memoryStorage(), idb: backend === 'idb' ? memoryIDB() : undefined }
+    const a = storagePage(shared, 'a'), b = storagePage(shared, 'b')
+    await a.loadState(); a.ensureWriter(); await a.DB.put('kv', { key: 'keep', value: 42 })
+    await b.loadState()
+    for (const write of [() => b.DB.put('kv', { key: 'keep', value: 0 }), () => b.DB.del('kv', 'keep'), () => b.DB.clear('kv')]) {
+      await assert.rejects(write, /刷新|只读|写权/)
+      assert.equal(await a.DB.getStrict('kv', 'keep'), 42)
+    }
+  })
+
+  test(`${backend}: missed storage events and a removed lease cannot revive an old snapshot`, async () => {
+    const shared = { storage: memoryStorage(), idb: backend === 'idb' ? memoryIDB() : undefined, clock: { now: 100000 } }
+    const a = storagePage(shared, 'a')
+    await a.loadState(); a.ensureWriter()
+    await a.DB.put('kv', { key: 'sceneLibrary.v1', value: 'old' })
+    a.saveKV('sceneLibrary.v1', 'draft')
+    shared.clock.now += 30000
+    const b = storagePage(shared, 'b')
+    await b.loadState()
+    await b.DB.put('kv', { key: 'sceneLibrary.v1', value: 'new' })
+    b.releaseWriterLease() // No storage event reaches a, and the foreign lease is now gone.
+    assert.equal(await a.flushKV(), false)
+    assert.equal(a.pendingKV['sceneLibrary.v1'], 'draft')
+    assert.equal(await b.DB.getStrict('kv', 'sceneLibrary.v1'), 'new')
+  })
+
+  test(`${backend}: an expired own lease refuses a stale page even before another writer appears`, async () => {
+    const shared = { storage: memoryStorage(), idb: backend === 'idb' ? memoryIDB() : undefined, clock: { now: 100000 } }
+    const a = storagePage(shared, 'a')
+    await a.loadState(); a.ensureWriter(); shared.clock.now += 30000
+    a.saveKV('stats', { answered: 2 })
+    assert.equal(await a.flushKV(), false)
+    assert.equal(a.pendingKV.stats.answered, 2)
+  })
+
+  test(`${backend}: first single-page boot and normal writes still persist`, async () => {
+    const page = storagePage({ storage: memoryStorage(), idb: backend === 'idb' ? memoryIDB() : undefined }, 'single')
+    await page.loadState()
+    page.saveKV('stats', { answered: 1 })
+    assert.equal(await page.flushKV(), true)
+    assert.equal((await page.DB.getStrict('kv', 'stats')).answered, 1)
+    await page.DB.del('kv', 'stats')
+    assert.equal(await page.DB.getStrict('kv', 'stats'), null)
+    await page.DB.clear('kv')
+  })
+}
+
+test('IDB: the native write lock covers transaction completion, not just the lease check', async () => {
+  const idb = memoryIDB(), locks = memoryLocks(), clock = { now: 100000 }
+  const shared = { storage: memoryStorage(), idb, locks, clock }
+  const a = storagePage(shared, 'a')
+  await a.loadState()
+  const paused = idb.pauseWrite()
+  const writing = a.DB.put('kv', { key: 'stats', value: 'new' })
+  await paused.reached
+  let acquired = false
+  const contender = locks.request('wtp.db.v3:write', () => { acquired = true })
+  await new Promise((resolve) => setImmediate(resolve))
+  try { assert.equal(acquired, false, 'no other writer may enter before the IDB commit') }
+  finally { paused.release(); await writing; await contender }
+  clock.now += 30000
+  const b = storagePage(shared, 'b')
+  await b.loadState()
+  // A must refuse after B claims the expired lease, even without a storage event.
+  b.ensureWriter()
+  await b.DB.put('kv', { key: 'stats', value: 'newer' })
+  a.saveKV('stats', 'stale')
+  assert.equal(await a.flushKV(), false)
+  assert.equal(await b.DB.getStrict('kv', 'stats'), 'newer')
+})
+
+test('a running single page renews its lease while idle, without reviving a released page', async () => {
+  const shared = { storage: memoryStorage(), clock: { now: 100000 }, heartbeats: [] }
+  const page = storagePage(shared, 'idle')
+  await page.loadState()
+  for (let i = 0; i < 6; i++) { shared.clock.now += 5000; shared.heartbeats.forEach((fn) => fn()) }
+  page.saveKV('stats', { answered: 1 })
+  assert.equal(await page.flushKV(), true)
+  page.releaseWriterLease()
+  shared.heartbeats.forEach((fn) => fn())
+  assert.equal(page.ensureWriter(), false)
+})
+
+test('pagehide finishes a legitimate queued save before releasing the lease', async () => {
+  const page = storagePage({ storage: memoryStorage() }, 'page')
+  await page.loadState(); page.saveKV('stats', { answered: 3 }); page.pagehide()
+  await new Promise((r) => setImmediate(r))
+  assert.equal((await page.DB.getStrict('kv', 'stats'))?.answered, 3)
+  assert.equal(page.ensureWriter(), false)
+})
+
+test('overlapping flushes both report a rejected write and keep its queued draft', async () => {
+  const locks = memoryLocks(), page = storagePage({ storage: memoryStorage(), locks }, 'page')
+  await page.loadState()
+  let release
+  const gate = new Promise((r) => { release = r })
+  const held = locks.request('wtp.db.v3:write', () => gate)
+  page.saveKV('sceneLibrary.v1', { draft: 'unsaved' })
+  const first = page.flushKV(), second = page.flushKV()
+  await new Promise((r) => setImmediate(r))
+  page.releaseWriterLease(); release(); await held
+  assert.equal(await first, false)
+  assert.equal(await second, false)
+  assert.equal(page.pendingKV['sceneLibrary.v1'].draft, 'unsaved')
+})
+
+test('progress export includes unsaved scene and arbitrary KV drafts without requiring a write', async () => {
+  const scene = sceneStorage({ get() {}, set: async () => false })
+  const page = storagePage({ storage: memoryStorage(), scenes: scene }, 'page')
+  await page.loadState(); page.releaseWriterLease()
+  page.saveKV('sceneReview.v1', { items: ['cat'] })
+  const payload = await page.buildProgressPayload()
+  assert.ok(payload.data.pendingKV, 'the backup must carry drafts that never reached disk')
+  assert.deepEqual(plain(payload.data.pendingKV), { 'sceneReview.v1': { items: ['cat'] } })
+  assert.equal(payload.data.sceneLibrary.scenes[0].draft, 'keep me')
+  payload.data.sceneLibrary.scenes[0].draft = 'changed exported copy'
+  assert.equal(scene.cache.library.scenes[0].draft, 'keep me')
+})
+
+test('denied wipe and backup import cannot discard pending drafts or erase fallback data', async () => {
+  const storage = memoryStorage(), shared = { storage }
+  const a = storagePage(shared, 'a'), b = storagePage(shared, 'b')
+  await a.loadState(); await a.DB.put('kv', { key: 'keep', value: 42 }); await b.loadState()
+  b.saveKV('stats', { answered: 8 })
+  await b.clearAllLocalData()
+  assert.equal(b.pendingKV.stats?.answered, 8)
+  assert.equal(await a.DB.getStrict('kv', 'keep'), 42)
+  await assert.rejects(() => b.applyBackup({}), /刷新|只读|写权/)
+  assert.equal(b.pendingKV.stats?.answered, 8)
+})
+
+for (const method of ['persistLibrary', 'flushNow']) {
+  test(`scene ${method} reports failure and retains the unsaved notice after a rejected save`, async () => {
+    const scene = sceneStorage({ get() {}, set: async () => false })
+    assert.equal(await scene[method](), false)
+    assert.equal(scene.cache.dirty, true)
+    assert.equal(scene.notices.removed, 0)
+    assert.equal(scene.cache.library.scenes[0].draft, 'keep me')
+  })
+}
+
+test('scene forced reload never discards an unsaved in-memory library', async () => {
+  let reads = 0
+  const scene = sceneStorage({ get() { reads++; throw new Error('must not reload a dirty snapshot') }, set() {} })
+  scene.cache.dirty = true
+  await scene.loadLibrary(true)
+  assert.equal(reads, 0)
+  assert.equal(scene.cache.readState, 'ok')
+  assert.equal(scene.cache.library.scenes[0].draft, 'keep me')
+})
+
+test('IDB generation blocks stale writes when localStorage is unavailable and no events or native locks exist', async () => {
+  const storage = { getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') }, removeItem() {} }
+  const shared = { storage, idb: memoryIDB() }
+  const a = storagePage(shared, 'a'), b = storagePage(shared, 'b')
+  await a.loadState(); await b.loadState()
+  await a.DB.put('kv', { key: 'stats', value: 'new' })
+  b.saveKV('stats', 'stale')
+  assert.equal(await b.flushKV(), false)
+  assert.equal(b.pendingKV.stats, 'stale')
+  assert.equal(await a.DB.getStrict('kv', 'stats'), 'new')
 })

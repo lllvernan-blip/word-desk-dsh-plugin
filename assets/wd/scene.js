@@ -448,7 +448,7 @@ function patchLegacyUpdate(lib, sessions, sigs) {
 
 /* ---------- 读取、写入 ---------- */
 async function loadLibrary(force) {
-  if (cache.loaded && !force) return cache;
+  if (cache.loaded && (!force || cache.dirty || state.storageFails)) return cache;
   const api = store();
   if (!api) { cache.readState = 'failed'; cache.readError = 'store-not-ready'; cache.loaded = false; return cache; }
   try {
@@ -483,30 +483,24 @@ function persistLibrary() {
   const data = clone(cache.library); data.updatedAt = Date.now();
   const seq = ++cache.writeSeq; cache.dirty = true;
   persistChain = persistChain.then(async () => {
-    if (cache.readState !== 'ok') { cache.dirty = true; return; }
-    if (seq !== cache.writeSeq) return;
+    if (cache.readState !== 'ok') { cache.dirty = true; return false; }
+    if (seq !== cache.writeSeq) return false;
     const target = store();
-    if (!target) return;
-    try { const ok = await target.set(LIB_KEY, data); if (seq === cache.writeSeq) cache.dirty = ok === false; }
-    catch (e) { if (seq === cache.writeSeq) cache.dirty = true; }
-    if (seq === cache.writeSeq) clearUnsavedNotice();
-  }, () => {});
+    if (!target) return false;
+    let saved = false;
+    try { saved = (await target.set(LIB_KEY, data)) === true; } catch (e) {}
+    if (seq === cache.writeSeq) {
+      cache.dirty = !saved;
+      if (saved) clearUnsavedNotice();
+    }
+    return saved;
+  }, () => false);
   return persistChain;
 }
 
 function flushNow() {
   if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
-  const api = store();
-  if (!api || !cache.library || cache.readState !== 'ok') { if (cache.library) cache.dirty = true; return false; }
-  const seq = ++cache.writeSeq; cache.dirty = true;
-  try {
-    const data = clone(cache.library); data.updatedAt = Date.now();
-    const p = api.set(LIB_KEY, data);
-    if (p && typeof p.then === 'function') {
-      p.then((ok) => { if (seq === cache.writeSeq) { cache.dirty = ok === false; clearUnsavedNotice(); } }, () => { if (seq === cache.writeSeq) cache.dirty = true; });
-    }
-    return true;
-  } catch (e) { return false; }
+  return persistLibrary();
 }
 
 async function retryRead() {
@@ -1468,6 +1462,7 @@ async function mount(options) {
 
 window.WordDeskScenes = {
   mount, mountLibrary, mountReview, clearReview, flush: flushNow, refreshHome: renderHome,
+  exportDraft: () => clone(cache.library),
   reloadStore: async (force) => {
     const r = await loadLibrary(force !== false), lib = r.library || { scenes: [] };
     return { state: r.readState, error: r.readError, count: lib.scenes.length, messages: lib.scenes.reduce((n, s) => n + s.chats.length, 0) };
