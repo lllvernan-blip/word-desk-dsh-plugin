@@ -573,6 +573,52 @@ test('backup import keeps a newer local mark instead of an older backed-up one',
   assert.equal((await fresh.DB.getStrict('kv', 'markLog')).q1.count, 5, 'the older backup does not roll the count back');
 });
 
+test('backup import leaves a device probe out even when the page never had one', async () => {
+  const fresh = storagePage({ storage: memoryStorage() }, 'fresh');
+  await fresh.loadState();
+  const backup = { app: 'word-desk', schemaVersion: 1, data: { pendingKV: { audioProbe: { remote: true } } } };
+  await fresh.applyBackup(fresh.parseBackup(backup));
+  assert.equal(await fresh.DB.getStrict('kv', 'audioProbe'), null, 'a probe never travels to another device');
+});
+
+test('backup import merges mark report times by the newer timestamp', async () => {
+  const fresh = storagePage({ storage: memoryStorage() }, 'fresh');
+  await fresh.loadState();
+  await fresh.DB.put('kv', { key: 'markReportAt', value: { q1: 1000, q2: 9000 } });
+  const backup = { app: 'word-desk', schemaVersion: 1, data: { pendingKV: { markReportAt: { q1: 5000, q2: 100 } } } };
+  await fresh.applyBackup(fresh.parseBackup(backup));
+  assert.deepEqual(plain(await fresh.DB.getStrict('kv', 'markReportAt')), { q1: 5000, q2: 9000 }, 'newer per key, never rolled back');
+});
+
+test('backup import merges scene review entries by their timestamps', async () => {
+  const fresh = storagePage({ storage: memoryStorage() }, 'fresh');
+  await fresh.loadState();
+  await fresh.DB.put('kv', { key: 'sceneReview.v1', value: { version: 1, items: [{ word: 'cat', at: 5 }] } });
+  const backup = { app: 'word-desk', schemaVersion: 1, data: { pendingKV: { 'sceneReview.v1': { version: 1, items: [{ word: 'cat', at: 9 }, { word: 'dog', at: 2 }] } } } };
+  await fresh.applyBackup(fresh.parseBackup(backup));
+  const merged = await fresh.DB.getStrict('kv', 'sceneReview.v1');
+  assert.deepEqual(plain(merged.items.map((it) => [it.word, it.at])), [['cat', 9], ['dog', 2]]);
+});
+
+test('backup import leaves a scene review queue of another version untouched', async () => {
+  const fresh = storagePage({ storage: memoryStorage() }, 'fresh');
+  await fresh.loadState();
+  const local = { version: 2, items: [{ word: 'cat', at: 5 }] };
+  await fresh.DB.put('kv', { key: 'sceneReview.v1', value: local });
+  const backup = { app: 'word-desk', schemaVersion: 1, data: { pendingKV: { 'sceneReview.v1': { version: 1, items: [{ word: 'dog', at: 9 }] } } } };
+  await fresh.applyBackup(fresh.parseBackup(backup));
+  assert.deepEqual(plain(await fresh.DB.getStrict('kv', 'sceneReview.v1')), local, 'two formats are never mixed in one shell');
+});
+
+test('backup import survives a broken local value instead of aborting', async () => {
+  const fresh = storagePage({ storage: memoryStorage() }, 'fresh');
+  await fresh.loadState();
+  await fresh.DB.put('kv', { key: 'markLog', value: null });
+  const backup = { app: 'word-desk', schemaVersion: 1, data: { pendingKV: { markLog: { q1: { count: 1, lastAt: '2026-01-01T00:00:00.000Z' } } } } };
+  await fresh.applyBackup(fresh.parseBackup(backup));
+  assert.equal((await fresh.DB.getStrict('kv', 'markLog')).q1.count, 1, 'a null row is treated as missing');
+});
+
 test('backup preview counts the scene drafts and the unsaved changes the import brings back', async () => {
   const page = storagePage({ storage: memoryStorage() }, 'preview')
   const html = page.backupPreviewHTML(page.parseBackup({ app: 'word-desk', schemaVersion: 1,

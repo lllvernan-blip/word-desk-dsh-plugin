@@ -1560,8 +1560,9 @@ function normalizePendingKV(raw) {
 // 没有整键可比的时间，就按条目合：本机较新的保留，备份补上缺的或更新的。
 // 返回 null 表示本机这份不用动。
 function mergeLocalDraft(key, local, incoming) {
-  if (local === undefined) return incoming;
+  // 语音探测结果只跟导出那台设备有关，本机没有也不补。
   if (key === 'audioProbe') return null;
+  if (local == null) return incoming;
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   if (key === 'markLog') {
     const out = Object.assign({}, local);
@@ -1578,7 +1579,9 @@ function mergeLocalDraft(key, local, incoming) {
     return same(out, local) ? null : out;
   }
   if (key === 'sceneReview.v1') {
-    const mine = Array.isArray(local && local.items) ? local.items : [];
+    // 版本不同就不合：合并会把两种格式的条目混进同一个壳里，读不回来。
+    if (Number(local.version) !== Number(incoming && incoming.version)) return null;
+    const mine = Array.isArray(local.items) ? local.items : [];
     const theirs = Array.isArray(incoming && incoming.items) ? incoming.items : [];
     if (!theirs.length) return null;
     const map = new Map();
@@ -1590,7 +1593,7 @@ function mergeLocalDraft(key, local, incoming) {
     });
     const items = Array.from(map.values()).sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0));
     if (same(items, mine)) return null;
-    return Object.assign({}, local, { version: 1, updatedAt: Date.now(), items });
+    return Object.assign({}, local, { updatedAt: Date.now(), items });
   }
   return incoming;
 }
