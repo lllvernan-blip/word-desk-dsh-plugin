@@ -1557,6 +1557,44 @@ function normalizePendingKV(raw) {
   return JSON.parse(JSON.stringify(out));
 }
 
+// 没有整键可比的时间，就按条目合：本机较新的保留，备份补上缺的或更新的。
+// 返回 null 表示本机这份不用动。
+function mergeLocalDraft(key, local, incoming) {
+  if (local === undefined) return incoming;
+  if (key === 'audioProbe') return null;
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  if (key === 'markLog') {
+    const out = Object.assign({}, local);
+    Object.keys(incoming || {}).forEach((k) => {
+      const mine = local[k] ? Date.parse(local[k].lastAt) || 0 : 0;
+      const theirs = incoming[k] ? Date.parse(incoming[k].lastAt) || 0 : 0;
+      if (!out[k] || theirs > mine) out[k] = incoming[k];
+    });
+    return same(out, local) ? null : out;
+  }
+  if (key === 'markReportAt') {
+    const out = Object.assign({}, local);
+    Object.keys(incoming || {}).forEach((k) => { if (Number(incoming[k]) > Number(out[k] || 0)) out[k] = incoming[k]; });
+    return same(out, local) ? null : out;
+  }
+  if (key === 'sceneReview.v1') {
+    const mine = Array.isArray(local && local.items) ? local.items : [];
+    const theirs = Array.isArray(incoming && incoming.items) ? incoming.items : [];
+    if (!theirs.length) return null;
+    const map = new Map();
+    mine.concat(theirs).forEach((it) => {
+      const k = String((it && it.word) || '').toLowerCase();
+      if (!k) return;
+      const prev = map.get(k);
+      if (!prev || (Number(it.at) || 0) >= (Number(prev.at) || 0)) map.set(k, it);
+    });
+    const items = Array.from(map.values()).sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0));
+    if (same(items, mine)) return null;
+    return Object.assign({}, local, { version: 1, updatedAt: Date.now(), items });
+  }
+  return incoming;
+}
+
 let pendingBackup = null;
 
 function backupPreviewHTML(b) {
@@ -1709,10 +1747,15 @@ async function applyBackup(b) {
       if (localNewer || hadUnsaved) sceneNote = '场景库没恢复：本机有更新或没保存的场景，本页的保持不变';
       else drafts[sceneKey] = sceneLib;
     }
-    // 这些键没有能比的新旧时间戳，或只跟导出那台设备有关：本机已有值就不让备份覆盖。
+    // 这四个键跟本机绑得更紧：audioProbe 只跟导出那台设备有关，整键不导入；
+    // 其余三键按条目时间戳合并，本机较新的保留，备份补上缺的或更新的。
     const keepLocal = new Set(['markLog', 'markReportAt', 'sceneReview.v1', 'audioProbe']);
     for (const key of Object.keys(drafts)) {
-      if (keepLocal.has(key) && kvRows[key] !== undefined) continue;
+      if (keepLocal.has(key)) {
+        const merged = mergeLocalDraft(key, kvRows[key], drafts[key]);
+        if (merged === null) continue;
+        drafts[key] = merged;
+      }
       await DB.put('kv', { key, value: drafts[key] });
       revert.push({ store: 'kv', key, prev: kvRows[key] === undefined ? null : kvRows[key] });
       if (key === 'markLog') markLog = drafts[key];

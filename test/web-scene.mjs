@@ -142,7 +142,7 @@ function storagePage(shared, id) {
     /^const FSRS = \(\(\) => \{[\s\S]*?^\}\)\(\);/m.exec(app)[0],
     extractTopFunction(app, 'normalizeSrsRecord'), extractTopFunction(app, 'normalizeWrongEntry'),
     extractTopFunction(app, 'buildProgressPayload'), extractTopFunction(app, 'clearAllLocalData'), extractTopFunction(app, 'applyBackup'),
-    extractTopFunction(app, 'parseBackup'), extractTopFunction(app, 'normalizePendingKV'), extractTopFunction(app, 'backupPreviewHTML'),
+    extractTopFunction(app, 'parseBackup'), extractTopFunction(app, 'normalizePendingKV'), extractTopFunction(app, 'mergeLocalDraft'), extractTopFunction(app, 'backupPreviewHTML'),
     'this.api={DB, loadState, ensureWriter, releaseWriterLease, saveKV, flushKV, saveSrs, buildProgressPayload, parseBackup, backupPreviewHTML, clearAllLocalData, applyBackup, pendingKV, pendingSrs,'
     + ' setSrs(r){srsMap[r.word]=r}, getSrs(){return srsMap}, setStats(v){stats=v}, getStats(){return stats}, setDaily(v){daily=v}, getDaily(){return daily}};',
   ].join('\n'), sb)
@@ -549,17 +549,28 @@ test('backup import does not install a scene library the scene module cannot rea
   assert.ok(fresh.notices.some((text) => /场景库没恢复：备份里的场景库读不出来/.test(text)), 'the result says the scene library was not installed')
 })
 
-test('backup import does not overwrite local marks or device probes', async () => {
+test('backup import merges local marks by entry time and keeps device probes local', async () => {
   const fresh = storagePage({ storage: memoryStorage() }, 'fresh');
   await fresh.loadState();
-  await fresh.DB.put('kv', { key: 'markLog', value: { q1: [{ at: 9 }] } });
+  await fresh.DB.put('kv', { key: 'markLog', value: { q1: { count: 1, firstAt: '2026-01-01T00:00:00.000Z', lastAt: '2026-01-01T00:00:00.000Z' } } });
   await fresh.DB.put('kv', { key: 'audioProbe', value: { local: true } });
   const backup = { app: 'word-desk', schemaVersion: 1, exportedAt: new Date().toISOString(),
-    data: { pendingKV: { markLog: { q1: [{ at: 1 }] }, audioProbe: { remote: true }, sceneReview: { items: ['cat'] } } } };
+    data: { pendingKV: { markLog: { q1: { count: 2, firstAt: '2026-01-01T00:00:00.000Z', lastAt: '2026-01-02T00:00:00.000Z' } },
+      audioProbe: { remote: true }, 'sceneReview.v1': { version: 1, items: [{ word: 'cat', at: 5 }] } } } };
   await fresh.applyBackup(fresh.parseBackup(backup));
-  assert.deepEqual(plain(await fresh.DB.getStrict('kv', 'markLog')), { q1: [{ at: 9 }] }, 'local marks win');
+  assert.equal((await fresh.DB.getStrict('kv', 'markLog')).q1.count, 2, 'the newer backed-up mark wins');
   assert.deepEqual(plain(await fresh.DB.getStrict('kv', 'audioProbe')), { local: true }, 'device probe does not travel');
-  assert.deepEqual(plain(await fresh.DB.getStrict('kv', 'sceneReview')), { items: ['cat'] }, 'a key the page lacks still comes back');
+  assert.equal((await fresh.DB.getStrict('kv', 'sceneReview.v1')).items[0].word, 'cat', 'a key the page lacks still comes back');
+});
+
+test('backup import keeps a newer local mark instead of an older backed-up one', async () => {
+  const fresh = storagePage({ storage: memoryStorage() }, 'fresh');
+  await fresh.loadState();
+  await fresh.DB.put('kv', { key: 'markLog', value: { q1: { count: 5, firstAt: '2026-01-03T00:00:00.000Z', lastAt: '2026-01-03T00:00:00.000Z' } } });
+  const backup = { app: 'word-desk', schemaVersion: 1, exportedAt: new Date().toISOString(),
+    data: { pendingKV: { markLog: { q1: { count: 1, firstAt: '2026-01-01T00:00:00.000Z', lastAt: '2026-01-01T00:00:00.000Z' } } } } };
+  await fresh.applyBackup(fresh.parseBackup(backup));
+  assert.equal((await fresh.DB.getStrict('kv', 'markLog')).q1.count, 5, 'the older backup does not roll the count back');
 });
 
 test('backup preview counts the scene drafts and the unsaved changes the import brings back', async () => {
