@@ -1701,11 +1701,12 @@ async function applyBackup(b) {
     const sceneLib = sceneAPI ? (b.sceneLibrary || drafts[sceneKey] || null) : null;
     delete drafts[sceneKey];
     if (sceneLib) {
-      // 本机库的时间戳先比再落盘：落盘会把时间戳刷成现在。本机库更新、或本页还有没保存的场景，都不动它。
+      // 本机库的时间戳和「本页还有没保存的场景」都要在 flush 之前取：flush 会把草稿落盘并清掉 dirty。
       const local = kvRows[sceneKey], exportedAt = Date.parse(b.exportedAt) || 0;
       const localNewer = !!local && exportedAt > 0 && (Number(local.updatedAt) || 0) > exportedAt;
+      const hadUnsaved = sceneAPI.hasUnsaved();
       try { await sceneAPI.flush(); } catch (e) {}
-      if (localNewer || sceneAPI.hasUnsaved()) sceneNote = '场景库没恢复：本机有更新或没保存的场景，本页的保持不变';
+      if (localNewer || hadUnsaved) sceneNote = '场景库没恢复：本机有更新或没保存的场景，本页的保持不变';
       else drafts[sceneKey] = sceneLib;
     }
     for (const key of Object.keys(drafts)) {

@@ -526,6 +526,17 @@ test('backup import keeps a scene library the page saved after the backup was ta
   assert.ok(fresh.notices.some((text) => /场景库没恢复：本机有更新或没保存的场景/.test(text)), 'the result says the scene library was left alone')
 })
 
+test('backup import keeps a scene draft the page has not saved yet', async () => {
+  const fresh = await scenePage({ storage: memoryStorage() }, 'fresh', sceneLibrary('unsaved edit'));
+  fresh.scene.cache.library.scenes[0].draft = 'unsaved edit';
+  fresh.scene.cache.dirty = true;
+  const backup = { app: 'word-desk', schemaVersion: 1, exportedAt: new Date().toISOString(), data: { sceneLibrary: sceneLibrary('from the backup') } };
+  await fresh.applyBackup(fresh.parseBackup(backup));
+  assert.equal((await fresh.DB.getStrict('kv', 'sceneLibrary.v1')).scenes[0].draft, 'unsaved edit');
+  assert.equal(fresh.scene.cache.library.scenes[0].draft, 'unsaved edit');
+  assert.ok(fresh.notices.some((text) => /场景库没恢复：本机有更新或没保存的场景/.test(text)), 'the unsaved draft wins over the backup');
+});
+
 test('backup import does not install a scene library the scene module cannot read', async () => {
   const fresh = await scenePage({ storage: memoryStorage() }, 'fresh', sceneLibrary('kept'))
   await fresh.DB.put('kv', { key: 'sceneLibrary.v1', value: sceneLibrary('kept') })
