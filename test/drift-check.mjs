@@ -8,7 +8,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -33,6 +33,7 @@ const MIRRORED = [
   'icons/icon-512.png',
   'icons/icon-maskable-512.png',
   'app.js',
+  'env.js',
   'styles.css',
   'index.html',
   'sw.js',
@@ -44,7 +45,7 @@ function makeSource() {
   for (const file of MIRRORED) {
     const target = join(dir, 'dist', file)
     mkdirSync(dirname(target), { recursive: true })
-    cpSync(join(SITE, file), target)
+    copyFileSync(join(SITE, file), target)
   }
   // The marker that tells the checker "this is a word-desk checkout".
   mkdirSync(join(dir, 'tools'), { recursive: true })

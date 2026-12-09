@@ -26,6 +26,7 @@ DeepSeek Harness 的背单词插件。在 DSH 里以同源 iframe 打开一个�
 - `package.json` — 包元数据、`dsh` 字段（bundle patch / client 平台）、scripts、`files` 白名单
 - `scripts/pack.mjs` — 打包分发件：`npm pack`、逐文件核对、校验本机痕迹、出 sha256
 - `tools/check-drift.mjs` — 跨仓漂移检查：比对插件与源仓 word-desk 的词库、词根表、图标等副本
+- `tools/secret-scan.mjs` — 凭据扫描工具
 - `test/harness.mjs` — 从 `assets/wd/` 真实源码里抽函数文本进 vm 跑，其余测试共用
 - `test/sw-baseline.mjs` — Host 半的主测试：路由、令牌、桥接、模型解析、插件行配置
 - `test/web-data.mjs` — 词库与音频索引的数据完整性
@@ -34,6 +35,7 @@ DeepSeek Harness 的背单词插件。在 DSH 里以同源 iframe 打开一个�
 - `test/drift-check.mjs` — 漂移检查脚本自身的契约：三类结论与退出码
 - `assets/wd/index.html` — 练习站入口页
 - `assets/wd/app.js` — 练习站主程序
+- `assets/wd/env.js` — DSH 平台适配层（neural 音频、桥接挂载、场景层嵌入）
 - `assets/wd/scene.js` — 场景对话
 - `assets/wd/words.js`、`assets/wd/words-core.js` — 词库本体（`words-core.js` 自动生成，勿手改）
 - `assets/wd/styles.css`、`assets/wd/scene.css` — 样式

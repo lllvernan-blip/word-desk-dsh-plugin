@@ -439,36 +439,41 @@ if (process.argv.includes('--serve')) {
 
   test('the audio cache tools target the caches the Service Worker actually writes', () => {
     const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const env = readFileSync(new URL('env.js', SITE), 'utf8')
+    const src = app + '\n' + env
     // audio/ no longer ships, so every mp3 lives in the shell cache under
     // audio-neural/. Counting or clearing only wtp-audio-v* would leave the
     // stat at zero and the clear button a no-op.
     assert.ok(!existsSync(new URL('audio/', SITE)), 'the legacy offline pack must not be expected on disk')
-    assert.match(app, /SHELL_CACHE_PREFIX = 'wtp-shell-'/)
-    assert.match(app, /path\.includes\('\/audio-neural\/'\)/)
+    assert.match(src, /SHELL_CACHE_PREFIX = 'wtp-shell-'/)
+    assert.match(src, /path\.includes\('\/audio-neural\/'\)/)
     // 启动与导入都不再请求不存在的 audio/index.json
-    assert.doesNotMatch(app, /loadAudioIndex\(\), loadNeuralIndex\(\)/)
+    assert.doesNotMatch(src, /loadAudioIndex\(\), loadNeuralIndex\(\)/)
   })
 
   test('the legacy offline pack request path is gone from the app', () => {
     const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const env = readFileSync(new URL('env.js', SITE), 'utf8')
+    const src = app + '\n' + env
     // 旧分片包从未入库：请求路径与整套取包函数都不能再出现
-    assert.doesNotMatch(app, /['"]\.\/audio\/index\.json['"]/, 'the legacy pack index must not be requested')
+    assert.doesNotMatch(src, /['"]\.\/audio\/index\.json['"]/, 'the legacy pack index must not be requested')
     assert.doesNotMatch(
-      app,
+      src,
       /loadAudioIndex|loadAudioUrl|hasOfflineAudio|audioCacheRead|audioCacheWrite|audioCacheUrl|pruneAudioCaches|toAudioUrl|markAudioBroken|audioBrokenKey|AUDIO_BROKEN/,
       'the legacy pack helpers must be removed',
     )
     // 遗留缓存仍要统计得到、清得掉：前缀与 /audio/ 匹配都得留着
-    assert.match(app, /AUDIO_CACHE_PREFIX = 'wtp-audio-v'/)
-    assert.match(app, /path\.includes\('\/audio\/'\)/)
+    assert.match(src, /AUDIO_CACHE_PREFIX = 'wtp-audio-v'/)
+    assert.match(src, /path\.includes\('\/audio\/'\)/)
   })
 
   test('every AUDIO field the app reads is actually defined', () => {
     const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const env = readFileSync(new URL('env.js', SITE), 'utf8')
     const def = extractTopConst(app, 'AUDIO')
     assert.ok(def, 'the AUDIO state object must exist')
     const defined = new Set([...def.matchAll(/^ {2}([A-Za-z_$][\w$]*)\s*:/gm)].map((m) => m[1]))
-    const used = new Set([...app.matchAll(/\bAUDIO\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]))
+    const used = new Set([...(app + '\n' + env).matchAll(/\bAUDIO\.([A-Za-z_$][\w$]*)/g)].map((m) => m[1]))
     assert.ok(used.size > 0, 'the app must read some AUDIO field')
     // 删字段忘了删引用，运行期就会 TypeError；这条断言挡住这种半成品
     for (const field of used) assert.ok(defined.has(field), 'AUDIO.' + field + ' is read but never defined')
@@ -476,6 +481,7 @@ if (process.argv.includes('--serve')) {
 
   test('prefetching and playing a word without a neural mp3 never hits the legacy pack', async () => {
     const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const env = readFileSync(new URL('env.js', SITE), 'utf8')
     const index = JSON.parse(readFileSync(new URL('audio-neural/index.json', SITE), 'utf8'))
     // 神经包里确实缺这三个词：它们的手动朗读要落到系统 TTS
     for (const word of ['antiviral', 'supersonic', 'telecommunication']) {
@@ -493,12 +499,12 @@ if (process.argv.includes('--serve')) {
     vm.runInContext([
       extractConstLine(app, 'normalizeEnglish'),
       extractTopConst(app, 'AUDIO'),
-      extractTopConst(app, 'NEURAL'),
+      extractTopConst(env, 'NEURAL'),
       extractTopFunction(app, 'audioKey'),
-      extractTopFunction(app, 'loadNeuralIndex'),
-      extractTopFunction(app, 'loadNeuralUrl'),
-      extractTopFunction(app, 'prefetchAudio'),
-      extractTopFunction(app, 'playAudioFile'),
+      extractTopFunction(env, 'loadNeuralIndex'),
+      extractTopFunction(env, 'loadNeuralUrl'),
+      extractTopFunction(env, 'prefetchAudio'),
+      extractTopFunction(env, 'playAudioFile'),
       'this.prefetchAudio = prefetchAudio; this.playAudioFile = playAudioFile;',
     ].filter(Boolean).join('\n'), sandbox)
     // 有 mp3 的词：只请求神经索引与神经 mp3
@@ -519,12 +525,16 @@ if (process.argv.includes('--serve')) {
 
   test('clearing all local data really removes the shell cache and the neural urls', () => {
     const app = readFileSync(new URL('app.js', SITE), 'utf8')
+    const env = readFileSync(new URL('env.js', SITE), 'utf8')
     const body = /async function clearAllLocalData\(\) \{([\s\S]*?)\n\}/.exec(app)?.[1] || ''
     assert.ok(body, 'clearAllLocalData must exist')
     // 外壳缓存里装着离线外壳、词库与 audio-neural 发音：只删 wtp-audio-v* 时
     // 这个按钮等于什么都没清，blob URL 也还在内存里可用
     assert.match(body, /SHELL_CACHE_PREFIX/)
-    assert.match(body, /NEURAL\.urls\.clear\(\)/)
+    assert.match(body, /ENV\.clearShellOnWipe/)
+    assert.match(body, /ENV\.clearMemoryAudio/)
+    assert.match(env, /clearShellOnWipe:\s*true/)
+    assert.match(env, /NEURAL\.urls\.clear\(\)/)
     assert.match(readFileSync(new URL('index.html', SITE), 'utf8'), /首次打开需要联网重新缓存/)
   })
 
@@ -767,8 +777,8 @@ if (process.argv.includes('--serve')) {
 
   // --- Fix 3: the neural index is not an audio fragment ---
   test('audio cache filter excludes the neural index but keeps mp3 and legacy word caches', () => {
-    const app = readFileSync(new URL('app.js', SITE), 'utf8')
-    const fn = extractTopFunction(app, 'isAudioUrl')
+    const env = readFileSync(new URL('env.js', SITE), 'utf8')
+    const fn = extractTopFunction(env, 'isAudioUrl')
     assert.ok(fn, 'isAudioUrl must exist')
     const sb = { URL }
     vm.runInNewContext(fn + '\nthis.isAudioUrl=isAudioUrl;', sb)
