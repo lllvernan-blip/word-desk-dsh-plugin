@@ -2388,7 +2388,7 @@ function resultHTML(card) {
       ? verdictHTML('skip', '≈', `意思对了，拼写差一点：你写的是 <strong>${esc(card.recallTyped || '')}</strong>，正确拼写 <strong>${esc(w.word)}</strong>。这次算难，拼写错误单独计数。`)
       : card.recallGrade === 'synonym'
         ? verdictHTML('good', '✓', `同义也算对：<strong>${esc(card.recallTyped || '')}</strong> 同样表示这个释义。这题的标准答案是 <strong>${esc(w.word)}</strong>，记不错。`)
-        : verdictHTML('good', '✓', `${card.steps.includes('recall') ? '拼写正确' : '答对了'}，本题记为 <strong>${card.rating === 2 ? ('困难（拼写需再练）') : '不错'}</strong>。`);
+        : verdictHTML('good', '✓', `${card.steps.includes('recall') ? '拼写正确' : '答对了'}${session.scheduled === false ? '。' : `，本题记为 <strong>${card.rating === 2 ? '困难（拼写需再练）' : '不错'}</strong>。`}`);
   return `<div class="reveal-anim">${verdict}${revealBoxHTML(w)}${rec ? `<p class="hint-line">下次复习：<b>${esc(dueText(rec.due))}</b></p>` : '<p class="hint-line">额外练习，不改变复习时间</p>'}<div class="action-row"><button class="btn primary" type="button" data-action="next-card">${session.index + 1 >= session.total ? '完成本轮' : '下一题'}</button><span class="spacer"></span><span class="hint-line kbd-hint">Enter 继续</span></div></div>`;
 }
 
@@ -3743,7 +3743,9 @@ function bindEvents() {
     }
     if (!session || e.isComposing || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
     if ($('sessionSheet').hidden) return;
-    if (e.key === 'Enter' && e.target?.closest?.('button, a[href], summary, [role="button"]')) return;
+    // 选项按钮上按 Enter 应当是提交当前选择，不是再点一次这个选项
+    const fromChoice = e.key === 'Enter' && e.target?.closest?.('[data-choice]');
+    if (e.key === 'Enter' && e.target?.closest?.('button, a[href], summary, [role="button"]') && !fromChoice) return;
     const modalOpen = ['settingsModal', 'wordModal', 'importModal', 'filterModal', 'pasteModal', 'backupModal', 'privacyModal'].some((id) => $(id) && !$(id).hidden);
     if (modalOpen && e.target && e.target.id !== 'guessInput' && e.target.id !== 'recallInput') return;
     const tag = e.target && e.target.tagName;
