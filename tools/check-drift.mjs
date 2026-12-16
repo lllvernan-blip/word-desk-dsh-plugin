@@ -11,6 +11,9 @@ const SOURCE_MARKERS = ['dist/content/roots.json', 'tools/build-roots.py']
 const LABEL_WIDTH = 26
 
 const COPY_FILES = [
+  { label: 'page markup', file: 'index.html' },
+  { label: 'app styles', file: 'styles.css' },
+  { label: 'app script', file: 'app.js' },
   { label: 'builtin core word list', file: 'words-core.js' },
   { label: 'curated word list', file: 'words.js' },
   { label: 'example sentences', file: 'content/examples.json' },
@@ -29,10 +32,7 @@ const ROOTS_FILES = [
 ]
 
 const FORK_FILES = [
-  { label: 'app script', file: 'app.js', reason: 'the plugin adds scene practice and its own view wiring' },
   { label: 'platform adapter', file: 'env.js', reason: 'platform-specific audio and integration hooks' },
-  { label: 'app styles', file: 'styles.css', reason: 'the plugin adds scene practice styles' },
-  { label: 'page markup', file: 'index.html', reason: 'the plugin adds the scene view markup' },
   { label: 'service worker', file: 'sw.js', reason: 'the plugin caches scene assets and the neural audio set' },
 ]
 
@@ -227,15 +227,23 @@ function main() {
   const pAudio = join(PLUGIN_ROOT, AUDIO_SIDES.plugin), sAudio = join(sourceDist, AUDIO_SIDES.source)
   if (existsSync(pAudio) && existsSync(sAudio)) {
     const pi = JSON.parse(readText(join(pAudio, 'index.json'))), si = JSON.parse(readText(join(sAudio, 'index.json')))
-    const mp3s = listFiles(join(pAudio, 'words')).filter(f => f.endsWith('.mp3')).length
+    const mp3s = pi.packs?.length ? 0 : listFiles(join(pAudio, 'words')).filter(f => f.endsWith('.mp3')).length
     forks.push({
       item: 'pronunciation audio', file: `${AUDIO_SIDES.plugin}/ vs ${AUDIO_SIDES.source}/`,
-      detail: `plugin ${mp3s} mp3 files (${Object.keys(pi.words || {}).length} words), source ${(si.packs || []).length} byte-range packs (${Object.keys(si.words || {}).length} words)`,
+      detail: `plugin ${pi.packs?.length ? pi.packs.length + " internal shards" : mp3s + " mp3 files"} (${Object.keys(pi.words || {}).length} words), source ${(si.packs || []).length} byte-range packs (${Object.keys(si.words || {}).length} words)`,
       reason: 'two separate audio implementations',
     })
   }
 
-  const accounted = new Set([...COPY_FILES, ...ROOTS_FILES, ...FORK_FILES].map(i => i.file))
+  const pFiles = listFiles(PLUGIN_ROOT), sFiles = listFiles(sourceDist)
+  const variantFiles = [...new Set([...pFiles, ...sFiles].filter(f => f.startsWith('content/pronunciation/')))]
+  for (const file of variantFiles) {
+    const pp = join(PLUGIN_ROOT, file), sp = join(sourceDist, file)
+    if (!existsSync(pp) || !existsSync(sp)) drift.push({ item: 'sense pronunciation', file, detail: 'missing in one distribution' })
+    else if (sha256(readFileSync(pp)) !== sha256(readFileSync(sp))) drift.push({ item: 'sense pronunciation', file, detail: 'bytes differ across distributions' })
+    else consistent.push({ item: 'sense pronunciation', file, detail: statSync(pp).size + ' B' })
+  }
+  const accounted = new Set([...COPY_FILES, ...ROOTS_FILES, ...FORK_FILES].map(i => i.file).concat(variantFiles))
   for (const f of listFiles(sourceDist)) {
     if (!f.startsWith(AUDIO_SIDES.source + '/') && !SOURCE_ONLY_DIRS.some(d => f.startsWith(d + '/')) && !accounted.has(f)) {
       drift.push({ item: 'unlisted upstream file', file: f, detail: 'no copy on the plugin side' })

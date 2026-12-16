@@ -22,7 +22,7 @@ ECDICT 的 MIT 许可证要求保留版权声明和许可声明。完整 MIT 文
 
 ## 二、随插件分发的音频
 
-`assets/wd/audio-neural/` 下为单词发音音频，共 3,400 个 mp3 文件（约 14 MB），由 piper-tts 1.8.0 与 `en_US-ljspeech-high` 声库在构建期离线生成。索引见同目录的 `index.json`；本次全量生成无失败条目。
+`assets/wd/audio-neural/` 下为单词发音音频，3,400 条 MP3 发音合并成 100 个分片，音频共约 6.11 MiB。原发音由 piper-tts 1.8.0 与 `en_US-ljspeech-high` 声库在构建期离线生成。索引见同目录的 `index.json`。轻量版只重编码现有成品音源，不换声库或增加网络服务；维持 24 kHz 单声道，由 LAME 转码成平均目标 18 kbps。
 
 ### 合成引擎：piper-tts
 
@@ -69,3 +69,8 @@ ECDICT 的 MIT 许可证要求保留版权声明和许可声明。完整 MIT 文
 ---
 
 如需联系或认为此处标注有遗漏、错误，请提 issue。
+
+
+## 分义项发音试点
+
+分义项的四段原录音由 Dvortygirl 自录，并由作者以 PD-self 声明发布到公共领域；应用内的 MP3 是 Ogg Vorbis 转码。具体文件、署名与来源见 [第三方许可 · 分义项发音试点](./THIRD_PARTY_LICENSES.md#分义项发音试点)。对应原文件和分发文件的摘要见 [录音清单](./assets/wd/content/pronunciation/sources.json)。

@@ -461,7 +461,7 @@ async function loadLibrary(force) {
       lib.migration.doneAt = Date.now();
       foldSessions(lib, sessions, { initial: true });
       lib.updatedAt = Date.now();
-      cache.library = lib; cache.readState = 'ok'; cache.readError = ''; cache.loaded = true; cache.dirty = true; state.legacyUpdate = null;
+      cache.library = lib; cache.readState = 'ok'; cache.readError = ''; cache.loaded = true; cache.dirty = sessions.length > 0; state.legacyUpdate = null;
       if (sessions.length) { state.notice = `已把旧版场景并入场景库：${lib.scenes.length} 个场景，对话原样保留。`; await persistLibrary(); queueSyncReview(); }
     } else {
       const lib = normalizeLibrary(libRaw);
@@ -500,13 +500,13 @@ function persistLibrary() {
 
 function flushNow() {
   if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
-  return persistLibrary();
+  return cache.dirty ? persistLibrary() : Promise.resolve(true);
 }
 
 async function retryRead() {
   if (state.busyKind) return;
   const draftSceneId = state.activeSceneId, draftText = str(state.draft);
-  state.busyKind = 'read'; state.error = ''; state.errorKind = ''; renderAll();
+  state.busyKind = 'read'; state.error = ''; state.errorKind = ''; state.notice = ''; renderAll();
   await loadLibrary(true);
   state.busyKind = '';
   if (cache.readState === 'ok') {
@@ -518,8 +518,8 @@ async function retryRead() {
       if (scene) state.draft = str(scene.draft);
     }
     if (state.legacyUpdate) state.notice = '旧版数据有更新，确认后才会并入。';
-    if (state.roundKey && state.roundKey !== state.mergedRoundKey && state.batchWords.length) {
-      state.mergedRoundKey = state.roundKey; await mergeBatch(state.batchWords);
+    else if (layerOpen && launcherHostEl?.isConnected && state.roundKey && state.roundKey !== state.mergedRoundKey && state.batchWords.length) {
+      state.notice = '记录已恢复。要归入本轮词，请返回并点「用模型归入场景」。';
     }
   } else state.readBlocked = true;
   renderAll();
@@ -1078,7 +1078,7 @@ function sceneCardHTML(scene, compact) {
   return `<button class="scene-card${done ? ' is-done' : ''}" type="button" data-scene-id="${esc(scene.id)}"><span class="scene-card-top"><span class="scene-card-title">${esc(scene.title)}</span>${done ? '<span class="scene-card-done">都会说了</span>' : ''}</span>${scene.desc ? `<span class="scene-card-desc">${esc(scene.desc)}</span>` : ''}<span class="scene-card-progress" title="按词形估算（含常见不规则变形）；只算你自己说出的词，换讲法代说的不计">${esc(said ? `能说 ${said} / ${total} 个词` : `${total} 个词`)}${said ? '<span class="scene-estimate">按词形估算</span>' : ''}</span><span class="scene-word-row">${words.map((w) => wordChip(w, false)).join('')}${more}</span><span class="scene-card-foot"><span class="scene-card-time">${esc(timeLabel(scene.lastAt))}</span><span class="scene-card-open">${sceneHasDialog(scene) ? '继续聊' : '进入练习'} →</span></span></button>`;
 }
 
-const emptyGuideHTML = () => '<div class="scene-empty scene-lib-empty"><b>场景库还是空的</b><p>背完一轮词后会按主题自动归类到这里；同一个主题的词会并进同一个场景，对话也会一直保留。</p></div>';
+const emptyGuideHTML = () => '<div class="scene-empty scene-lib-empty"><b>场景库还是空的</b><p>练完后可选择用模型把词归入场景，不选就不会发送。相近的词会放在一起，对话保存在本机。</p></div>';
 
 function renderLibraryList() {
   const scenes = scenesSorted(), busy = state.busyKind === 'group' || state.busyKind === 'organize';
@@ -1209,7 +1209,7 @@ function renderHome() {
   else if (!scenes.length) listBody = emptyGuideHTML();
   else {
     const recent = scenes.slice(0, 3), more = scenes.length - recent.length, expanded = state.libraryExpanded;
-    listBody = `<p class="hint-line">最近练过的场景；每天背完的新词会自动并进对应场景，对话一直保留。</p><div class="scene-grid scene-lib-recent">${recent.map((s) => sceneCardHTML(s, true)).join('')}</div>${more > 0 ? `<div class="action-row scene-lib-more"><button class="btn ghost tiny" type="button" data-lib="toggle-all">${expanded ? '收起全部场景' : `全部场景（${scenes.length}）`}</button></div>` : ''}${expanded ? `<div class="scene-lib-all" data-scene-lib-all><div class="scene-grid">${scenes.map((s) => sceneCardHTML(s, true)).join('')}</div></div>` : ''}<div class="action-row scene-lib-footer"><button class="btn ghost tiny" type="button" data-lib="organize" title="空场景重新归类；有对话的场景只增词、不迁出">整理场景</button></div>${state.confirmOrganize && state.organizePreview ? organizeConfirmHTML(state.organizePreview) : ''}`;
+    listBody = `<p class="hint-line">最近练过的场景。练完后可选择把新词归入这里；对话保存在本机。</p><div class="scene-grid scene-lib-recent">${recent.map((s) => sceneCardHTML(s, true)).join('')}</div>${more > 0 ? `<div class="action-row scene-lib-more"><button class="btn ghost tiny" type="button" data-lib="toggle-all">${expanded ? '收起全部场景' : `全部场景（${scenes.length}）`}</button></div>` : ''}${expanded ? `<div class="scene-lib-all" data-scene-lib-all><div class="scene-grid">${scenes.map((s) => sceneCardHTML(s, true)).join('')}</div></div>` : ''}<div class="action-row scene-lib-footer"><button class="btn ghost tiny" type="button" data-lib="organize" title="空场景重新归类；有对话的场景只增词、不迁出">整理场景</button></div>${state.confirmOrganize && state.organizePreview ? organizeConfirmHTML(state.organizePreview) : ''}`;
   }
   homeListEl.innerHTML = `<div class="scene-lib-head"><span class="section-kicker">场景练习 · 长期场景库</span><span class="scene-lib-count">${scenes.length ? `${scenes.length} 个场景` : '还没有场景'}</span></div>${legacyBannerHTML()}${storageFailHTML()}${listBody}${errorBox('group')}${errorBox('organize')}${noticeBox()}`;
 }
@@ -1386,12 +1386,27 @@ function renderLauncher() {
   if (!host.__sceneLauncherBound) {
     host.__sceneLauncherBound = true;
     host.addEventListener('click', (e) => {
-      if (e.target && e.target.closest && e.target.closest('[data-scene="open-layer"]')) { openLayer(); renderAll(); state.focusInput = true; render(); }
+      const b = e.target?.closest?.('[data-scene]');
+      if (b?.dataset.scene === 'merge-round' && cache.readState === 'ok' && state.roundKey
+        && state.roundKey !== state.mergedRoundKey && !state.busyKind && state.batchWords.length) {
+        state.mergedRoundKey = state.roundKey;
+        openLayer();
+        mergeBatch(state.batchWords);
+      } else if (b?.dataset.scene === 'open-layer') {
+        openLayer(); renderAll(); state.focusInput = true; render();
+      }
     });
   }
   const scene = activeScene(), busy = ['group', 'organize', 'read'].includes(state.busyKind);
-  const text = (state.readBlocked || cache.readState !== 'ok') ? '场景库暂时读不到，未改写任何数据。' : busy ? '正在把这一轮的词归入场景…' : scene ? `已经在「${scene.title}」里，可以接着聊。` : '本轮词已并入场景库，去场景里聊一聊。';
-  host.innerHTML = `<div class="scene-launcher"><div class="scene-launcher-text"><b>下一步 · 场景对话</b><span>${esc(text)}</span></div><button class="btn primary tiny" type="button" data-scene="open-layer">${busy ? '查看进度' : '进入场景对话'} →</button></div>`;
+  const needsChoice = cache.readState === 'ok' && !busy && state.roundKey
+    && state.roundKey !== state.mergedRoundKey && state.batchWords.length > 0;
+  const title = needsChoice ? '可选 · 场景练习' : '场景对话';
+  const text = needsChoice ? '点按钮才会把本轮词和释义发给 DSH 模型。只复习单词不用点。'
+    : state.busyKind === 'read' ? '正在重新读取本机记录…'
+    : (state.readBlocked || cache.readState !== 'ok') ? '场景库暂时读不到，未改写任何数据。'
+    : busy ? '正在把本轮词归入场景…' : scene ? `已经在「${scene.title}」里，可以接着聊。` : '场景对话和本轮复习分开。';
+  const label = needsChoice ? '用模型归入场景' : busy ? '查看进度' : '打开场景对话';
+  host.innerHTML = `<div class="scene-launcher"><div class="scene-launcher-text"><b>${title}</b><span>${esc(text)}</span></div><button class="btn ghost tiny" type="button" data-scene="${needsChoice ? 'merge-round' : 'open-layer'}">${label}</button></div>`;
 }
 
 function openHomeScene(id) {
@@ -1442,21 +1457,21 @@ async function mount(options) {
   const roundKey = str(options.batchKey), words = normalizeWords(options.words), fresh = roundKey !== state.roundKey;
   const epoch = state.epoch + 1; state.epoch = epoch;
   if (fresh) {
+    if (layerOpen) closeLayer();
     state.mode = 'round'; state.roundKey = roundKey; state.batchWords = words; state.activeSceneId = '';
     dismissRephraseNow(); state.lastExplainWord = ''; state.rephraseSending = false; state.rephraseFilled = '';
     state.busyKind = ''; state.draft = ''; state.hydrated = false; state.scrollToBottom = true;
     state.retryNotice = false; state.isHomeScene = false; clearTransientUi();
   } else if (words.length) state.batchWords = words;
   if (state.isHomeScene && homePanelEl) { state.isHomeScene = false; homePanelEl.hidden = true; }
-  launcherHostEl = container; ensureLayer(); state.root = layerBodyEl; openLayer(); bindLifecycle(); bind(layerBodyEl);
+  launcherHostEl = container; ensureLayer(); state.root = layerBodyEl; bindLifecycle(); bind(layerBodyEl);
   if (fresh) render();
   await loadLibrary(true);
   if (state.epoch !== epoch) return;
   state.hydrated = true;
   if (cache.readState !== 'ok') { state.readBlocked = true; render(); renderLauncher(); return; }
   state.readBlocked = false;
-  if (words.length && state.roundKey && state.roundKey !== state.mergedRoundKey) { state.mergedRoundKey = state.roundKey; await mergeBatch(words); }
-  else render();
+  render();
   renderLauncher();
 }
 

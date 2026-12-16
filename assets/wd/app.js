@@ -11,12 +11,10 @@ const CONFIG = {
   contentUrl: './content/manifest.json',
   pageSize: 24,
   maxEvents: 1200,
-  version: '2026.12.03.7',
+  version: '2026.12.16.3',
   markReportUrl: ''
 };
-if (ENV.appVersion) CONFIG.version = ENV.appVersion;
 
-const FEATURES = { listenDictation: true };
 const LS_PREFIX = 'wtp.ls.';
 const DB_NAME = 'wtp.db.v3';
 
@@ -167,29 +165,26 @@ const DB = (() => {
   };
   let db = null;
   const mode = { current: 'idb' };
-  const GENERATION_KEY = '__writerGeneration';
-  const LS_GENERATION_KEY = LS_PREFIX + 'generation';
-  let generation, writeChain = Promise.resolve();
 
-  function lsRead(store) {
-    try { const raw = localStorage.getItem(LS_PREFIX + store); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+  function lsRead(store, strict = false) {
+    try {
+      const raw = localStorage.getItem(LS_PREFIX + store);
+      if (raw === null) return null;
+      const data = JSON.parse(raw);
+      if (!data || typeof data !== 'object') throw new Error('Invalid local storage: ' + store);
+      return data;
+    } catch (e) { if (strict) throw e; return null; }
   }
-  function lsRows(store) {
-    const data = lsRead(store);
+  function lsRows(store, strict = false) {
+    const data = lsRead(store, strict);
     if (!data) return [];
     return Array.isArray(data) ? data : Object.keys(data).map((k) => data[k]);
   }
   function lsWriteOrThrow(store, val) {
     try { localStorage.setItem(LS_PREFIX + store, JSON.stringify(val)); } catch (e) { throw new Error('localStorage write failed'); }
   }
-  async function idbWrite(fn) {
-    let lastErr = null;
-    for (let i = 0; i < 2; i++) {
-      try { return await fn(); } catch (e) { lastErr = e; }
-    }
-    throw lastErr || new Error('idb write failed');
-  }
-  const keyOf = (store, val) => (store === 'kv' ? val.key : store === 'userWords' ? val.lower : val.word);
+  const generationKey = '__writerGeneration', localGeneration = LS_PREFIX + 'generation';
+  let generation;
 
   function open() {
     return new Promise((resolve, reject) => {
@@ -208,63 +203,92 @@ const DB = (() => {
     });
   }
 
-  function txRun(store, mode2, run) {
+  // Recheck the generation and apply mutations in the same transaction. Tabs can
+  // miss storage events, and embedded hosts can permit IDB but deny localStorage.
+  function transaction(store, mutations, lookup) {
     return new Promise((resolve, reject) => {
-      let t;
-      try { t = db.transaction(store, mode2); } catch (e) { reject(e); return; }
-      let result, requestError = null, settled = false;
-      const fail = (err) => { if (!settled) { settled = true; reject(err || new Error('idb transaction failed')); } };
-      t.oncomplete = () => { if (!settled) { settled = true; resolve(result); } };
-      t.onabort = () => fail(t.error || requestError || new Error('idb transaction aborted'));
-      t.onerror = () => { requestError = requestError || t.error || null; };
-      let req;
-      try { req = run(t.objectStore(store)); }
-      catch (e) { try { t.abort(); } catch (ignored) {} fail(e); return; }
-      req.onsuccess = () => { result = req.result; };
-      req.onerror = () => { requestError = requestError || req.error || null; };
-    });
-  }
-
-  // The generation check and mutation share one IDB transaction, including when
-  // Web Locks or localStorage are unavailable. Never rebase an already loaded page.
-  function guardedTransaction(store, run) {
-    return new Promise((resolve, reject) => {
-      const t = db.transaction(store === 'kv' ? ['kv'] : ['kv', store], 'readwrite');
-      const meta = t.objectStore('kv'), next = uid();
-      let error = null;
-      t.oncomplete = () => { generation = next; resolve(); };
-      t.onabort = () => reject(error || t.error || new Error('idb transaction aborted'));
-      t.onerror = () => { error = error || t.error; };
-      const req = meta.get(GENERATION_KEY);
-      req.onsuccess = () => {
+      const names = mutations ? [...new Set(['kv', ...Object.keys(mutations)])] : store;
+      const tx = db.transaction(names, mutations ? 'readwrite' : 'readonly');
+      let result, error;
+      tx.onabort = () => reject(error || tx.error || new Error('数据库事务中断'));
+      tx.onerror = () => { error = error || tx.error; };
+      tx.oncomplete = () => {
+        if (mutations) generation = result;
+        resolve(mutations ? undefined : result);
+      };
+      if (!mutations) {
+        const rows = tx.objectStore(store);
+        const read = lookup === undefined ? rows.getAll() : rows.get(lookup);
+        read.onsuccess = () => { result = read.result; };
+        return;
+      }
+      const meta = tx.objectStore('kv'), read = meta.get(generationKey);
+      read.onsuccess = () => {
         try {
-          if (!ensureWriter() || generation === undefined || (req.result ? req.result.value : null) !== generation) throw writerConflict();
-          run(t.objectStore(store));
-          meta.put({ key: GENERATION_KEY, value: next });
-        } catch (e) { error = e; t.abort(); }
+          assertWriter();
+          if (generation === undefined || (read.result?.value ?? null) !== generation) {
+            loseWriter();
+            throw writerError();
+          }
+          for (const [name, op] of Object.entries(mutations)) {
+            const rows = tx.objectStore(name);
+            if (op.clear) rows.clear();
+            if (op.del !== undefined) rows.delete(op.del);
+            if (op.put) op.put.forEach((row) => rows.put(row));
+          }
+          result = uid();
+          const stamp = meta.put({ key: generationKey, value: result });
+          stamp.onsuccess = () => {
+            try { assertWriter(); } catch (e) { error = e; tx.abort(); }
+          };
+        } catch (e) { error = e; tx.abort(); }
       };
     });
   }
-  function write(store, idbRun, lsRun) {
-    const run = () => {
-      if (!ensureWriter()) throw writerConflict();
-      if (db) return idbWrite(() => guardedTransaction(store, idbRun));
-      if (generation === undefined || localStorage.getItem(LS_GENERATION_KEY) !== generation) throw writerConflict();
-      const next = uid();
-      // Reserve a generation before the synchronous fallback mutation. A failed
-      // data write may invalidate other snapshots, but cannot hide a partial write.
-      localStorage.setItem(LS_GENERATION_KEY, next);
-      generation = next;
-      return lsRun();
-    };
-    const locked = () => typeof navigator !== 'undefined' && navigator.locks && navigator.locks.request
-      ? navigator.locks.request(DB_NAME + ':write', run) : run();
-    const next = writeChain.then(locked, locked);
-    writeChain = next.catch(() => {});
-    return next;
+
+  async function commit(mutations) {
+    assertWriter();
+    if (db) {
+      try { return await transaction(null, mutations); }
+      catch (e) {
+        if (e.code === 'WRITER_LOST') throw e;
+        assertWriter();
+        return transaction(null, mutations);
+      }
+    }
+    if (generation === undefined || localStorage.getItem(localGeneration) !== generation) {
+      loseWriter();
+      throw writerError();
+    }
+    // localStorage has no transaction. Stage all changes before reserving a
+    // generation. If one write fails, restore only keys this batch changed.
+    const batch = Object.entries(mutations).map(([name, op]) => {
+      const before = localStorage.getItem(LS_PREFIX + name);
+      const rows = new Map((op.clear ? [] : lsRows(name, true)).map((r) => [r[stores[name].keyPath], r]));
+      if (op.del !== undefined) rows.delete(op.del);
+      for (const row of op.put || []) rows.set(row[stores[name].keyPath], row);
+      const after = name === 'events' ? [...rows.values()].slice(-CONFIG.maxEvents) : Object.fromEntries(rows);
+      return { name, before, after };
+    });
+    const next = uid(), committed = [];
+    localStorage.setItem(localGeneration, next);
+    generation = next;
+    try {
+      for (const item of batch) {
+        lsWriteOrThrow(item.name, item.after);
+        committed.push(item);
+      }
+    } catch (e) {
+      for (const { name, before } of committed.reverse()) {
+        if (localStorage.getItem(localGeneration) !== generation) throw writerError();
+        if (before === null) localStorage.removeItem(LS_PREFIX + name);
+        else localStorage.setItem(LS_PREFIX + name, before);
+      }
+      throw e;
+    }
   }
 
-  return {
+  const storage = {
     mode,
     async init() {
       try { db = await open(); mode.current = 'idb'; }
@@ -272,88 +296,333 @@ const DB = (() => {
       return mode.current;
     },
     async all(store) {
-      if (db) {
-        try { return (await txRun(store, 'readonly', (s) => s.getAll())) || []; } catch (e) {}
-      }
-      return lsRows(store);
+      try { return await this.allStrict(store); } catch (e) { return lsRows(store); }
     },
     async allStrict(store) {
-      const rows = db ? (await txRun(store, 'readonly', (s) => s.getAll())) || [] : lsRows(store);
+      const rows = db ? await transaction(store) : lsRows(store, true);
       if (store === 'kv' && generation === undefined) {
-        const meta = rows.find((row) => row && row.key === GENERATION_KEY);
-        generation = db ? (meta ? meta.value : null) : localStorage.getItem(LS_GENERATION_KEY);
+        generation = db ? rows.find((row) => row.key === generationKey)?.value ?? null
+          : localStorage.getItem(localGeneration);
       }
       return rows;
     },
     async getStrict(store, key) {
-      const rows = db ? ((await txRun(store, 'readonly', (s) => s.getAll())) || []) : lsRows(store);
-      const row = rows.find((r) => r && r.key === key);
-      return row ? row.value : null;
+      const row = db ? await transaction(store, null, key) : (lsRead(store, true) || {})[key];
+      return row?.value ?? null;
     },
-    async put(store, val) {
-      return write(store, (s) => s.put(val), () => {
-        if (store === 'events') {
-          const arr = lsRead(store) || [];
-          const i = arr.findIndex((x) => x && x.id === val.id);
-          if (i >= 0) arr[i] = val; else arr.push(val);
-          lsWriteOrThrow(store, arr.slice(-CONFIG.maxEvents));
-          return;
-        }
-        const obj = lsRead(store) || {};
-        obj[keyOf(store, val)] = val;
-        lsWriteOrThrow(store, obj);
-      });
+    commit,
+    put(store, val) { return storage.putMany(store, [val]); },
+    async putMany(store, records) { if (records.length) return commit({ [store]: { put: records } }); },
+    del(store, key) { return commit({ [store]: { del: key } }); },
+    clear(store) { return commit({ [store]: { clear: true } }); }
+  };
+  function writeScope(task) {
+    const version = writerGeneration;
+    return serializeStorage(async () => {
+      assertWriter(version);
+      const result = await task(storage);
+      assertWriter(version);
+      return result;
+    });
+  }
+  const snapshot = (data) => JSON.parse(JSON.stringify(data));
+  return {
+    mode, init: storage.init, all: storage.all, allStrict: storage.allStrict, getStrict: storage.getStrict,
+    writeScope, readScope: (task) => serializeStorage(() => task(storage)),
+    put: (store, val) => DB.putMany(store, [val]),
+    putMany(store, records) {
+      const copy = snapshot(records);
+      return writeScope((s) => s.putMany(store, copy));
     },
-    async del(store, key) {
-      return write(store, (s) => s.delete(key), () => {
-        const data = lsRead(store);
-        if (!data) return;
-        if (Array.isArray(data)) lsWriteOrThrow(store, data.filter((x) => x.id !== key));
-        else { delete data[key]; lsWriteOrThrow(store, data); }
-      });
-    },
-    async clear(store) {
-      return write(store, (s) => s.clear(), () => lsWriteOrThrow(store, store === 'events' ? [] : {}));
-    },
-    async putMany(store, list) {
-      for (const item of list) await this.put(store, item);
-    }
+    del: (store, key) => writeScope((s) => s.del(store, key)),
+    clear: (store) => writeScope((s) => s.clear(store))
   };
 })();
 
-/* ---------- 发音（系统 TTS 与音频播放壳） ---------- */
-const VOICE = { status: 'unknown', voice: null, unlocked: false, cachedProbe: null, forced: false, ttsActive: false, lastError: '' };
-const speechSupported = () => typeof window.speechSynthesis !== 'undefined'
-  && typeof window.SpeechSynthesisUtterance === 'function'
-  && typeof window.speechSynthesis.speak === 'function';
-
-const VOICE_HINTS = new Set();
-const VOICE_HINT_TEXT = {
-  unsupported: '发音不可用：这台浏览器不支持语音朗读，也没有离线音频。已改为先看音标拼写，没有音标就看词形拼写。',
-  none: '发音不可用：系统里没有可用的英文语音。已改为先看音标拼写，没有音标就看词形拼写。',
-  blocked: '发音被浏览器拦截（首次需先点一下页面）：已改为先看音标拼写，没有音标就看词形拼写。',
-  error: '发音播放失败：已改为先看音标拼写，没有音标就看词形拼写。'
+/* ---------- 发音（内置录音与义项） ---------- */
+const PRONUNCIATION = {
+  "record": [
+    {
+      "id": "noun",
+      "label": "名词 · 记录",
+      "ipa": "/ˈrɛkɚd/",
+      "cloze": "Keep a ___ of your expenses.",
+      "file": "record-noun-v1.mp3"
+    },
+    {
+      "id": "verb",
+      "label": "动词 · 录制",
+      "ipa": "/rɪˈkɔɹd/",
+      "cloze": "Please ___ the interview.",
+      "file": "record-verb-v1.mp3"
+    }
+  ],
+  "read": [
+    {
+      "id": "present",
+      "label": "动词 · 原形",
+      "ipa": "/riːd/",
+      "cloze": "I ___ the news every morning.",
+      "file": "read-present-v1.mp3"
+    },
+    {
+      "id": "past",
+      "label": "动词 · 过去式",
+      "ipa": "/rɛd/",
+      "cloze": "I ___ your message last night.",
+      "file": "read-past-v1.mp3"
+    }
+  ],
+  "lead": [
+    {
+      "id": "guide",
+      "label": "动词 · 带领",
+      "ipa": "/liːd/",
+      "cloze": "Can you ___ the way?"
+    },
+    {
+      "id": "metal",
+      "label": "名词 · 铅",
+      "ipa": "/lɛd/",
+      "cloze": "The old pipe contained ___."
+    }
+  ],
+  "wind": [
+    {
+      "id": "air",
+      "label": "名词 · 风",
+      "ipa": "/wɪnd/",
+      "cloze": "A cold ___ blew through the window."
+    },
+    {
+      "id": "turn",
+      "label": "动词 · 上发条",
+      "ipa": "/waɪnd/",
+      "cloze": "You have to ___ the clock."
+    }
+  ],
+  "close": [
+    {
+      "id": "near",
+      "label": "形容词 · 接近的",
+      "ipa": "/kloʊs/",
+      "cloze": "The shop is ___ to the station."
+    },
+    {
+      "id": "shut",
+      "label": "动词 · 关闭",
+      "ipa": "/kloʊz/",
+      "cloze": "Please ___ the window."
+    }
+  ],
+  "live": [
+    {
+      "id": "verb",
+      "label": "动词 · 居住",
+      "ipa": "/lɪv/",
+      "cloze": "They ___ above the bakery."
+    },
+    {
+      "id": "adjective",
+      "label": "形容词 · 现场直播的",
+      "ipa": "/laɪv/",
+      "cloze": "We watched a ___ broadcast."
+    }
+  ],
+  "tear": [
+    {
+      "id": "drop",
+      "label": "名词 · 眼泪",
+      "ipa": "/tɪɹ/",
+      "cloze": "A ___ ran down her cheek."
+    },
+    {
+      "id": "rip",
+      "label": "动词 · 撕",
+      "ipa": "/tɛɹ/",
+      "cloze": "Do not ___ the label."
+    }
+  ],
+  "bow": [
+    {
+      "id": "ribbon",
+      "label": "名词 · 蝴蝶结",
+      "ipa": "/boʊ/",
+      "cloze": "She tied the ribbon in a ___."
+    },
+    {
+      "id": "bend",
+      "label": "动词 · 鞠躬",
+      "ipa": "/baʊ/",
+      "cloze": "The dancers ___ at the end."
+    }
+  ],
+  "use": [
+    {
+      "id": "noun",
+      "label": "名词 · 用途",
+      "ipa": "/juːs/",
+      "cloze": "The device is for indoor ___."
+    },
+    {
+      "id": "verb",
+      "label": "动词 · 使用",
+      "ipa": "/juːz/",
+      "cloze": "Please ___ the side door."
+    }
+  ],
+  "present": [
+    {
+      "id": "noun",
+      "label": "名词 · 礼物",
+      "ipa": "/ˈprɛzənt/",
+      "cloze": "I bought her a birthday ___."
+    },
+    {
+      "id": "verb",
+      "label": "动词 · 展示",
+      "ipa": "/prɪˈzɛnt/",
+      "cloze": "We will ___ our findings tomorrow."
+    }
+  ],
+  "permit": [
+    {
+      "id": "noun",
+      "label": "名词 · 许可证",
+      "ipa": "/ˈpɝmɪt/",
+      "cloze": "You need a parking ___."
+    },
+    {
+      "id": "verb",
+      "label": "动词 · 允许",
+      "ipa": "/pɚˈmɪt/",
+      "cloze": "They do not ___ pets here."
+    }
+  ],
+  "object": [
+    {
+      "id": "noun",
+      "label": "名词 · 物体",
+      "ipa": "/ˈɑbdʒɛkt/",
+      "cloze": "There is a small metal ___ on the table."
+    },
+    {
+      "id": "verb",
+      "label": "动词 · 反对",
+      "ipa": "/əbˈdʒɛkt/",
+      "cloze": "I ___ to the proposed change."
+    }
+  ],
+  "content": [
+    {
+      "id": "noun",
+      "label": "名词 · 内容",
+      "ipa": "/ˈkɑntɛnt/",
+      "cloze": "The course ___ is online."
+    },
+    {
+      "id": "adjective",
+      "label": "形容词 · 满足的",
+      "ipa": "/kənˈtɛnt/",
+      "cloze": "She is ___ with the result."
+    }
+  ],
+  "refuse": [
+    {
+      "id": "noun",
+      "label": "名词 · 废弃物",
+      "ipa": "/ˈrɛfjuːs/",
+      "cloze": "Put your ___ in the bins."
+    },
+    {
+      "id": "verb",
+      "label": "动词 · 拒绝",
+      "ipa": "/rɪˈfjuːz/",
+      "cloze": "She may ___ the offer."
+    }
+  ],
+  "bass": [
+    {
+      "id": "music",
+      "label": "名词 · 低音",
+      "ipa": "/beɪs/",
+      "cloze": "He plays the ___ in a band."
+    },
+    {
+      "id": "fish",
+      "label": "名词 · 鲈鱼",
+      "ipa": "/bæs/",
+      "cloze": "They caught a ___ in the lake."
+    }
+  ],
+  "subject": [
+    {
+      "id": "noun",
+      "label": "名词 · 主题",
+      "ipa": "/ˈsʌbdʒɛkt/",
+      "cloze": "That is a different ___ entirely."
+    },
+    {
+      "id": "verb",
+      "label": "动词 · 使遭受",
+      "ipa": "/səbˈdʒɛkt/",
+      "cloze": "Do not ___ the battery to high heat."
+    }
+  ],
+  "contract": [
+    {
+      "id": "noun",
+      "label": "名词 · 合同",
+      "ipa": "/ˈkɑntrækt/",
+      "cloze": "We signed a new ___."
+    },
+    {
+      "id": "verb",
+      "label": "动词 · 收缩",
+      "ipa": "/kənˈtrækt/",
+      "cloze": "Muscles ___ during exercise."
+    }
+  ],
+  "minute": [
+    {
+      "id": "noun",
+      "label": "名词 · 分钟",
+      "ipa": "/ˈmɪnət/",
+      "cloze": "I will be there in a ___."
+    },
+    {
+      "id": "adjective",
+      "label": "形容词 · 极小的",
+      "ipa": "/maɪˈnuːt/",
+      "cloze": "The two colors have only a ___ difference."
+    }
+  ]
 };
-function reportVoiceFailure(reason) {
-  let key = 'error';
-  if (reason === 'unsupported') key = 'unsupported';
-  else if (reason === 'none' || reason === 'no-voice') key = 'none';
-  else if (reason === 'blocked' || reason === 'no-start' || reason === 'stalled') key = 'blocked';
-  if (VOICE_HINTS.has(key)) return;
-  VOICE_HINTS.add(key);
-  toast(VOICE_HINT_TEXT[key]);
+function pronunciationSenses(word) {
+  const key = normalizeEnglish(typeof word === 'string' ? word : word?.word);
+  return Object.hasOwn(PRONUNCIATION,key) ? PRONUNCIATION[key] : [];
+}
+function reportVoiceFailure(reason, btn) {
+  if (reason === 'stale') return;
+  const message = reason === 'sense' ? '这个词有不同读音，请展开各义项选择'
+    : reason === 'blocked' ? '播放被浏览器拦截。请再点一次；慢速没声音时可切回原速。'
+    : reason === 'timeout' ? '录音加载超时，可以再试一次。'
+    : navigator.onLine === false ? '当前离线，这条录音可能还没缓存。不影响练习。'
+    : '这条录音暂时放不了。你仍可以练释义和拼写。';
+  if (!setAudioFeedback(btn,message)) toast(message);
 }
 
 const AUDIO = {
-  els: new Map(),
   current: null,
-  waSource: null,
+  cancelMedia: null,
+  job: null,
   ctx: null,
   seq: 0
 };
 
 function audioKey(word) {
-  return normalizeEnglish(word).replace(/[^a-z]/g, '');
+  const key = String(word || '').trim().toLowerCase();
+  return /^[a-z]+$/.test(key) ? key : ''; // Never substitute "resign" for an imported "re-sign".
 }
 
 const AUDIO_CACHE_PREFIX = 'wtp-audio-v';
@@ -379,28 +648,102 @@ async function clearAudioCache() {
 }
 
 function stopAudioFile() {
-  if (AUDIO.waSource) { try { AUDIO.waSource.stop(); } catch (e) {} AUDIO.waSource = null; }
-  if (!AUDIO.current) return;
-  try { AUDIO.current.pause(); AUDIO.current.currentTime = 0; } catch (e) {}
+  const cancel = AUDIO.cancelMedia;
+  AUDIO.cancelMedia = null;
+  if (cancel) cancel();
 }
 
-const PLAYING_CLASS = 'is-playing';
-let playingTimer = null;
-function clearPlayingState() {
-  if (playingTimer) { clearTimeout(playingTimer); playingTimer = null; }
-  document.querySelectorAll('.' + PLAYING_CLASS).forEach((b) => b.classList.remove(PLAYING_CLASS));
+function paintPlayback(job, phase) {
+  const { btn, label, title, aria } = job;
+  if (phase === 'idle') {
+    btn.classList.remove('is-playing');
+    delete btn.dataset.audioState;
+    btn.removeAttribute('aria-busy');
+    if (aria == null) btn.removeAttribute('aria-label'); else btn.setAttribute('aria-label', aria);
+    label.textContent = title;
+    return;
+  }
+  job.phase = phase;
+  btn.dataset.audioState = phase;
+  btn.classList.toggle('is-playing', phase === 'playing');
+  btn.setAttribute('aria-busy', String(phase === 'loading'));
+  btn.setAttribute('aria-label', '停止发音');
+  label.textContent = phase === 'playing' ? '正在播放 · 停止' : '正在取音 · 取消';
 }
-function setPlayingState(btn, ms) {
-  clearPlayingState();
-  const target = btn && btn.closest ? btn.closest('button') : null;
-  if (!target) return;
-  target.classList.add(PLAYING_CLASS);
-  playingTimer = setTimeout(clearPlayingState, ms || 8000);
+
+function setAudioFeedback(btn, message) {
+  const host = btn?.closest('.word-card, .reveal-anim');
+  if (!host?.isConnected) return false;
+  let note = host.querySelector('[data-audio-feedback]');
+  if (!note) {
+    if (!message) return true;
+    note = document.createElement('p');
+    note.dataset.audioFeedback = '';
+    note.className = 'pronunciation-feedback';
+    note.setAttribute('role','status');
+    // Keep the feedback in the card, not on a timer or in the scoring output.
+    host.append(note);
+  }
+  note.hidden = !message;
+  if (note.textContent !== message) note.textContent = message;
+  return true;
+}
+
+function syncPronunciationRate() {
+  const slow = settings.listenRate === 0.8;
+  document.querySelectorAll('[data-audio-rate]').forEach(btn => {
+    const label = slow ? '慢速 0.8×' : '原速 1×';
+    btn.textContent = label;
+    btn.setAttribute('aria-label', label + '。按下切换语速，下次播放生效。');
+    btn.dataset.slow = String(slow);
+  });
+  const field = $('pronunciationRate');
+  if (field) field.value = slow ? '0.8' : '1';
+}
+function changePronunciationRate(rate) {
+  settings.listenRate = Number(rate) === 0.8 ? 0.8 : 1;
+  saveSettings();
+  syncPronunciationRate();
+}
+function rateButtonHTML() {
+  const slow = settings.listenRate === 0.8, label = slow ? '慢速 0.8×' : '原速 1×';
+  return `<button type="button" class="btn tiny ghost audio-rate-btn" data-audio-rate data-slow="${slow}" aria-label="${label}。按下切换语速，下次播放生效。">${label}</button>`;
+}
+
+async function runPlayback(btn, play) {
+  if (AUDIO.job?.btn === btn) {
+    stopSpeaking();
+    return { ok: false, reason: 'stale' };
+  }
+  stopSpeaking();
+  setAudioFeedback(btn,'');
+  const label = btn.querySelector('[data-audio-label]') || btn;
+  const job = { btn, label, title: label.textContent, aria: btn.getAttribute('aria-label'), cancel: null, phase: 'loading' };
+  AUDIO.job = job;
+  paintPlayback(job, 'loading');
+  let timer;
+  const cancelled = new Promise(resolve => { job.cancel = () => resolve({ ok: false, reason: 'stale' }); });
+  const timeout = new Promise(resolve => { timer = setTimeout(() => resolve({ ok: false, reason: 'timeout' }), 8500); });
+  let out;
+  try { out = await Promise.race([Promise.resolve(play()), cancelled, timeout]); }
+  catch { out = { ok: false, reason: 'error' }; }
+  clearTimeout(timer);
+  if (AUDIO.job !== job) return { ok: false, reason: 'stale' };
+  AUDIO.job = null;
+  paintPlayback(job, 'idle');
+  if (out?.reason === 'timeout') { AUDIO.seq += 1; stopAudioFile(); }
+  if (out?.ok && btn.dataset.audioReplay) {
+    label.textContent = '再听一遍';
+    if (btn.dataset.audioName) btn.setAttribute('aria-label', '再听一遍：' + btn.dataset.audioName);
+  }
+  return out || { ok: false, reason: 'error' };
+}
+
+function audioPhase(phase) {
+  if (AUDIO.job) paintPlayback(AUDIO.job, phase);
 }
 
 const prefetchAudio = (word) => ENV.prefetchAudio && ENV.prefetchAudio(word);
-const hasPlayableAudio = (word) => !!(ENV.hasPlayableAudio && ENV.hasPlayableAudio(word));
-const loadPlayableUrlWithTimeout = (key, ms) => (ENV.loadUrlWithTimeout ? ENV.loadUrlWithTimeout(key, ms) : Promise.resolve(null));
 const playAudioFile = (word, rate) => (ENV.playAudioFile ? ENV.playAudioFile(word, rate) : Promise.resolve({ ok: false, reason: 'no-file' }));
 
 function audioContext() {
@@ -412,147 +755,100 @@ function audioContext() {
 }
 function unlockAudio() {
   const ctx = audioContext();
-  if (ctx && ctx.state === 'suspended') { try { ctx.resume(); } catch (e) {} }
+  if (ctx && ctx.state === 'suspended') { try { ctx.resume().catch(() => {}); } catch (e) {} }
 }
 
-function playViaWebAudio(key, rate, loader) {
-  const seq = AUDIO.seq;
-  const ctx = audioContext();
-  if (!ctx || !loader) return Promise.resolve({ ok: false, reason: 'unsupported' });
-  return loader(key).then((url) => {
+async function playViaWebAudio(key, rate, loader) {
+  // Slowing down a raw buffer changes its pitch. Use the media element for slow speech.
+  const seq = AUDIO.seq, ctx = audioContext();
+  if (!ctx || !loader || Number(rate) === 0.8) return { ok: false, reason: 'blocked' };
+  try {
+    const url = await loader(key);
+    if (seq !== AUDIO.seq) return { ok: false, reason: 'stale' };
     if (!url) return { ok: false, reason: 'no-file' };
-    return fetch(url).then((r) => r.arrayBuffer()).then((buf) => new Promise((resolve) => {
-      const resume = ctx.state === 'suspended' ? ctx.resume().catch(() => null) : Promise.resolve();
-      resume.then(() => {
-        ctx.decodeAudioData(buf, (decoded) => {
-          if (seq !== AUDIO.seq) { resolve({ ok: false, reason: 'stale' }); return; }
-          try {
-            const src = ctx.createBufferSource();
-            src.buffer = decoded;
-            src.playbackRate.value = Number(rate) === 0.8 ? 0.8 : 1;
-            src.connect(ctx.destination);
-            AUDIO.waSource = src;
-            src.onended = () => { if (AUDIO.waSource === src) AUDIO.waSource = null; };
-            src.start(0);
-            resolve({ ok: true, source: 'webaudio' });
-          } catch (e) { resolve({ ok: false, reason: 'error' }); }
-        }, () => resolve({ ok: false, reason: 'decode' }));
-      });
-    }));
-  }).catch(() => ({ ok: false, reason: 'error' }));
+    const res = await fetch(url);
+    if (!res.ok) return { ok: false, reason: 'no-file' };
+    const decoded = await ctx.decodeAudioData(await res.arrayBuffer());
+    if (seq !== AUDIO.seq) return { ok: false, reason: 'stale' };
+    if (ctx.state !== 'running') return { ok: false, reason: 'blocked' };
+    return new Promise(resolve => {
+      const src = ctx.createBufferSource();
+      src.buffer = decoded; src.connect(ctx.destination);
+      const done = (out) => {
+        src.onended = null;
+        try { src.disconnect(); } catch {}
+        if (AUDIO.cancelMedia === cancel) AUDIO.cancelMedia = null;
+        resolve(out);
+      };
+      const cancel = () => { done({ok:false,reason:'stale'}); try { src.stop(); } catch {} };
+      AUDIO.cancelMedia = cancel;
+      src.onended = () => done({ ok:true, source:'webaudio' });
+      try { src.start(0); audioPhase('playing'); }
+      catch { done({ok:false,reason:'blocked'}); }
+    });
+  } catch { return { ok: false, reason: 'decode' }; }
 }
 
-function startAudioEl(key, url, rate) {
+function startAudioEl(_key, url, rate) {
+  stopAudioFile();
   return new Promise((resolve) => {
-    stopAudioFile();
-    let el = AUDIO.els.get(key);
-    if (!el) {
-      try { el = new Audio(); } catch (e) { resolve({ ok: false, reason: 'unsupported' }); return; }
-      el.preload = 'auto';
-      AUDIO.els.set(key, el);
-    }
-    let settled = false;
-    const done = (r) => { if (!settled) { settled = true; resolve(r); } };
-    el.onended = () => done({ ok: true, source: 'file' });
-    el.onerror = () => done({ ok: false, reason: 'decode' });
+    let el;
+    try { el = new Audio(); } catch { resolve({ok:false,reason:'unsupported'}); return; }
+    // One transport per request. A delayed event on an old element can't finish a replay.
     AUDIO.current = el;
-    try { el.src = url; el.currentTime = 0; } catch (e) {}
-    try { el.defaultPlaybackRate = Number(rate) === 0.8 ? 0.8 : 1; el.playbackRate = el.defaultPlaybackRate; } catch (e) {}
+    let settled = false, started = false;
+    const done = (out) => {
+      if (settled) return;
+      settled = true;
+      el.onplaying = el.onwaiting = el.onended = el.onerror = null;
+      if (AUDIO.cancelMedia === cancel) AUDIO.cancelMedia = null;
+      if (AUDIO.current === el) AUDIO.current = null;
+      resolve(out);
+    };
+    const cancel = () => {
+      done({ok:false,reason:'stale'});
+      try { el.pause(); el.removeAttribute('src'); el.load(); } catch {}
+    };
+    AUDIO.cancelMedia = cancel;
+    el.onplaying = () => { started = true; audioPhase('playing'); };
+    el.onwaiting = () => audioPhase('loading');
+    el.onended = () => done(started ? {ok:true,source:'file'} : {ok:false,reason:'decode'});
+    el.onerror = () => done({ok:false,reason:el.error?.code === 3 ? 'decode' : 'no-file'});
     try {
-      const p = el.play();
-      if (p && typeof p.catch === 'function') p.catch((err) => done({ ok: false, reason: 'blocked', error: err && err.name }));
-    } catch (e) { done({ ok: false, reason: 'blocked' }); }
+      el.src = url;
+      el.preservesPitch = true;
+      el.playbackRate = Number(rate) === 0.8 ? 0.8 : 1;
+      Promise.resolve(el.play()).catch(err => done({ok:false,reason:err?.name === 'NotAllowedError' ? 'blocked' : 'decode'}));
+    } catch { done({ok:false,reason:'blocked'}); }
   });
-}
-
-const PREFERRED_EN_VOICES = ['Samantha', 'Daniel', 'Karen', 'Moira'];
-const CHARACTER_VOICE_RE = /^(Albert|Agnes|Bad News|Bahh|Bells|Boing|Bubbles|Cellos|Deranged|Fred|Good News|Hysterical|Jester|Junior|Kathy|Organ|Princess|Ralph|Superstar|Trinoids|Vicki|Victoria|Whisper|Wobble|Zarvox|Eddy|Flo|Grandma|Grandpa|Reed|Rocko|Sandy|Shelley)(\s*\(|$)/i;
-const isCharacterVoice = (voice) => CHARACTER_VOICE_RE.test(String(typeof voice === 'string' ? voice : ((voice && voice.name) || '')));
-
-function pickEnglishVoice(list) {
-  const en = (Array.isArray(list) ? list : []).filter((v) => /^en([-_]|$)/i.test(String(v.lang || '')));
-  for (const pref of PREFERRED_EN_VOICES) {
-    const hit = en.find((v) => String(v.name || '').toLowerCase().startsWith(pref.toLowerCase()));
-    if (hit) return hit;
-  }
-  const rest = en.filter((v) => !isCharacterVoice(v));
-  return rest.find((v) => /en[-_]us/i.test(v.lang)) || rest.find((v) => /en[-_]gb/i.test(v.lang)) || rest[0] || null;
-}
-
-function persistVoiceProbe() {
-  saveKV('audioProbe', { status: VOICE.status, voice: VOICE.voice ? VOICE.voice.name : '', lang: VOICE.voice ? VOICE.voice.lang : '', at: Date.now() });
-}
-
-function waitVoices(ms) {
-  return new Promise((resolve) => {
-    if (!speechSupported()) return resolve([]);
-    const now = speechSynthesis.getVoices();
-    if (now && now.length) return resolve(now);
-    let done = false;
-    const finish = () => { if (!done) { done = true; resolve(speechSynthesis.getVoices() || []); } };
-    try { speechSynthesis.addEventListener('voiceschanged', finish, { once: true }); } catch (e) {}
-    setTimeout(finish, ms || 1500);
-  });
-}
-
-async function probeVoice() {
-  if (!speechSupported()) { VOICE.status = 'unsupported'; VOICE.voice = null; persistVoiceProbe(); return VOICE.status; }
-  VOICE.voice = pickEnglishVoice(await waitVoices(1500));
-  VOICE.status = VOICE.voice ? 'ok' : 'none';
-  persistVoiceProbe();
-  return VOICE.status;
 }
 
 function stopSpeaking() {
   AUDIO.seq += 1;
+  const job = AUDIO.job;
+  AUDIO.job = null;
+  if (job) { paintPlayback(job, 'idle'); job.cancel?.(); }
   stopAudioFile();
-  if (!speechSupported() || !VOICE.ttsActive) return;
-  try { speechSynthesis.cancel(); } catch (e) {}
-  VOICE.ttsActive = false;
 }
 
-async function speakWord(text, opts) {
-  const o = opts || {};
+async function playSense(sense, rate) {
+  if (!sense?.file) return { ok: false, reason: 'no-file' };
+  const key = 'sense-' + sense.file;
+  const url = new URL('./content/pronunciation/' + sense.file, location.href).href;
+  const seq = ++AUDIO.seq;
   unlockAudio();
-  const n = await playAudioFile(text, o.rate);
-  if (n.ok || n.reason === 'stale') return n;
-  if (n.reason === 'blocked' || n.reason === 'unsupported') {
-    if (!o.auto) reportVoiceFailure(n.reason);
-    return n;
-  }
-  const t = await speakWithTTS(text, opts);
-  if (!t.ok && !o.auto) reportVoiceFailure(t.reason);
-  return t;
+  const result = await startAudioEl(key, url, rate);
+  if (seq !== AUDIO.seq) return { ok: false, reason: 'stale' };
+  return result.reason === 'blocked' ? playViaWebAudio(key, rate, () => Promise.resolve(url)) : result;
 }
 
-async function speakWithTTS(text, opts) {
-  const o = opts || {};
-  if (!speechSupported()) return { ok: false, reason: 'unsupported' };
-  if (VOICE.voice && isCharacterVoice(VOICE.voice)) VOICE.voice = null;
-  if (!VOICE.voice) {
-    let voices = speechSynthesis.getVoices() || [];
-    if (!voices.length) voices = await waitVoices(800);
-    VOICE.voice = pickEnglishVoice(voices);
-    if (!VOICE.voice) { VOICE.status = 'none'; persistVoiceProbe(); return { ok: false, reason: 'no-voice' }; }
-  }
-  return new Promise((resolve) => {
-    stopSpeaking();
-    let started = false, settled = false, timer = null;
-    const settle = (r) => { if (!settled) { settled = true; clearTimeout(timer); VOICE.ttsActive = false; resolve(r); } };
-    let u;
-    try { u = new SpeechSynthesisUtterance(String(text || '')); } catch (e) { resolve({ ok: false, reason: 'error' }); return; }
-    u.lang = 'en-US';
-    u.rate = Number(o.rate) === 0.8 ? 0.8 : 1;
-    u.pitch = 1;
-    u.volume = 1;
-    u.voice = VOICE.voice;
-    timer = setTimeout(() => settle({ ok: false, reason: started ? 'stalled' : 'no-start' }), 2500);
-    u.onstart = () => { started = true; VOICE.unlocked = true; if (VOICE.status !== 'ok') { VOICE.status = 'ok'; persistVoiceProbe(); } };
-    u.onend = () => settle({ ok: true });
-    u.onerror = (ev) => { VOICE.lastError = (ev && ev.error) || 'error'; settle({ ok: false, reason: 'error', error: VOICE.lastError }); };
-    try { VOICE.ttsActive = true; speechSynthesis.speak(u); }
-    catch (e) { VOICE.lastError = 'exception'; settle({ ok: false, reason: 'error' }); }
-  });
+async function speakWord(text, opts = {}) {
+  unlockAudio();
+  const result = pronunciationSenses(text).length
+    ? { ok: false, reason: 'sense' }
+    : await playAudioFile(text, opts.rate);
+  if (!result.ok && !opts.auto && result.reason !== 'stale') reportVoiceFailure(result.reason);
+  return result;
 }
 
 /* ---------- 词库与状态 ---------- */
@@ -569,7 +865,7 @@ const BUILTIN = (() => {
 
 let settings = {
   libMode: 'all', direction: 'en2zh', answerType: 'choice', count: '10',
-  shuffle: true, dailyNew: 10, endpoint: '', report: false, listenRate: 1,
+  shuffle: true, dailyNew: 10, reviewBatch: 5, endpoint: '', report: false, listenRate: 1,
   haptic: true, includeSpell: true, showExamples: !!ENV.defaultShowExamples
 };
 let userWords = [];
@@ -590,7 +886,6 @@ let sessionEditing = false;
 let lastAudioKey = '';
 let pickerScope = 'review';
 
-const DAILY_REVIEW_CAP = 120;
 const DAILY_NEW_MAX = 15;
 
 /* ---------- 敏感词与屏蔽 ---------- */
@@ -749,38 +1044,34 @@ function library() {
     userWords.forEach((w) => { if (!isHiddenWord(w)) list.set(w.lower, w); });
   }
   libCache = Array.from(list.values()).sort((a, b) => a.word.localeCompare(b.word, 'en'));
+  libCache.index = list;
   return libCache;
 }
 
 function findWord(lower) {
   const key = normalizeEnglish(lower);
   if (isHiddenWord(key)) return null;
-  const lib = library();
-  const libIndex = lib.index || (lib.index = new Map(lib.map((w) => [w.lower, w])));
-  const direct = libIndex.get(key);
+  const direct = library().index.get(key);
   if (direct) return direct;
   const extra = userWords.find((w) => w.lower === key) || BUILTIN.find((w) => w.lower === key) || null;
   return extra && !isHiddenWord(extra) ? extra : null;
 }
 
-function quickFilterPass(w) {
-  if (filters.pos && !w.pos.includes(filters.pos)) return false;
-  if (filters.letter && !w.word.toLowerCase().startsWith(filters.letter)) return false;
-  if (filters.q) {
-    const q = /[a-z]/i.test(filters.q) ? filters.q.trim().toLowerCase() : '';
-    const qzh = normalizeChinese(filters.q);
-    if ((!q || !w.word.toLowerCase().includes(q)) && (!qzh || !w.meanings.some((m) => normalizeChinese(m).includes(qzh)))) return false;
-  }
-  return true;
-}
-
-function filteredWords() {
-  return library().filter((w) =>
-    quickFilterPass(w) &&
-    (!filters.prefixes.size || w.prefixes.some((t) => filters.prefixes.has(t))) &&
-    (!filters.suffixes.size || w.suffixes.some((t) => filters.suffixes.has(t))) &&
-    (!filters.roots.size || filters.roots.has(wordRootId(w)))
-  );
+const searchMeanings = new WeakMap();
+function filteredWords(except) {
+  const { pos, letter, prefixes, suffixes, roots, q } = filters;
+  const en = /[a-z]/i.test(q) ? q.trim().toLowerCase() : '', zh = normalizeChinese(q);
+  return library().filter((w) => {
+    if (pos && !w.pos.includes(pos) || letter && !w.lower.startsWith(letter)) return false;
+    if (q && !(en && w.lower.includes(en))) {
+      if (!zh) return false;
+      if (!searchMeanings.has(w)) searchMeanings.set(w, w.meanings.map(normalizeChinese));
+      if (!searchMeanings.get(w).some((m) => m.includes(zh))) return false;
+    }
+    return (except === 'prefix' || !prefixes.size || w.prefixes.some((t) => prefixes.has(t))) &&
+      (except === 'suffix' || !suffixes.size || w.suffixes.some((t) => suffixes.has(t))) &&
+      (except === 'root' || !roots.size || roots.has(wordRootId(w)));
+  });
 }
 
 const filtersActive = () => !!(filters.q || filters.pos || filters.letter || filters.prefixes.size || filters.suffixes.size || filters.roots.size);
@@ -789,7 +1080,29 @@ const filtersActive = () => !!(filters.q || filters.pos || filters.letter || fil
 const WRITER_LEASE_KEY = LS_PREFIX + 'writer';
 const WRITER_LEASE_STALE_MS = 20000;
 const INSTANCE_ID = uid();
-let writerActive = null, writerNoticeShown = false;
+let writerActive = null, writerNoticeShown = false, writerGeneration = 0;
+let storageQueue = Promise.resolve();
+const hasStorageLocks = () => !!(navigator.locks && navigator.locks.request);
+function serializeStorage(task) {
+  const run = storageQueue.then(() => hasStorageLocks()
+    ? navigator.locks.request(DB_NAME + (ENV.mode === 'plugin' ? ':write' : '.storage'), task) : task());
+  storageQueue = run.catch(() => {});
+  return run;
+}
+function loseWriter() {
+  if (writerActive !== false) writerGeneration++;
+  writerActive = false;
+  showWriterNotice();
+  return false;
+}
+function writerError() {
+  const error = new Error('此页已只读，请先导出未保存进度，再刷新页面后写入');
+  error.code = 'WRITER_LOST';
+  return error;
+}
+function assertWriter(generation = writerGeneration) {
+  if (generation !== writerGeneration || !ensureWriter()) throw writerError();
+}
 
 function leaseDecision(lease, now, id, staleMs) {
   if (!lease || typeof lease !== 'object' || lease.id === id) return 'claim';
@@ -797,44 +1110,83 @@ function leaseDecision(lease, now, id, staleMs) {
   return (!(at > 0) || now - at > staleMs) ? 'claim' : 'yield';
 }
 function readWriterLease() {
-  try { return JSON.parse(localStorage.getItem(WRITER_LEASE_KEY) || 'null'); } catch (e) { return undefined; }
+  return JSON.parse(localStorage.getItem(WRITER_LEASE_KEY) || 'null');
 }
 function showWriterNotice() {
   if (writerNoticeShown) return;
   writerNoticeShown = true;
-  try { toast('此页已失去写权，仅保留内存草稿；请先导出备份，再刷新页面继续。'); } catch (e) {}
-}
-function writerConflict() {
-  writerActive = false; showWriterNotice();
-  return new Error('此页为只读：写权或数据快照已失效，请先导出备份，再刷新页面继续');
+  const note = $('storageNotice');
+  if (note) { note.hidden = false; note.textContent = '此页只读。请先导出未保存的进度，关闭其他练习页，再刷新。'; }
+  toast('此页已只读，请先导出备份，再刷新页面继续。');
 }
 function ensureWriter() {
   if (writerActive === false) return false;
-  const now = Date.now(), lease = readWriterLease();
-  const lost = writerActive === true && lease !== undefined
-    && (!lease || lease.id !== INSTANCE_ID || now - Number(lease.at) > WRITER_LEASE_STALE_MS);
-  if (lost || leaseDecision(lease, now, INSTANCE_ID, WRITER_LEASE_STALE_MS) === 'yield') {
-    writerConflict(); return false;
-  }
+  const now = Date.now();
   try {
+    const lease = readWriterLease();
+    // A missing lease or one owned by another page means someone else may have
+    // written; that page never becomes writable again. An expired own lease is
+    // renewed by the heartbeat/visibility path before it gets here; a write that
+    // arrives after expiry (throttled, suspended) is still a late write and aborts.
+    if (writerActive === true && (!lease || lease.id !== INSTANCE_ID
+      || !(Number(lease.at) > 0) || now - Number(lease.at) > WRITER_LEASE_STALE_MS)) return loseWriter();
+    if (leaseDecision(lease, now, INSTANCE_ID, WRITER_LEASE_STALE_MS) === 'yield') return loseWriter();
     localStorage.setItem(WRITER_LEASE_KEY, JSON.stringify({ id: INSTANCE_ID, at: now }));
     const after = readWriterLease();
-    if (after && after.id && after.id !== INSTANCE_ID) { writerActive = false; showWriterNotice(); return false; }
-  } catch (e) {}
+    if (!after || after.id !== INSTANCE_ID) return loseWriter();
+  } catch (e) {
+    if (DB.mode.current !== 'idb') return loseWriter();
+    // IDB generation is still enforced inside every write transaction.
+  }
   writerActive = true;
   return true;
 }
+let writerHeartbeat = null;
+// 租约仍是本页就续上（别人抢走或删掉则不动）。续租前不比较过期时间：
+// 同一页自己的过期租约意味着期间没有别的写者，续上是安全的；有别人写过，租约 id 早就不是本页了。
+function renewOwnLease() {
+  if (writerActive !== true) return false;
+  try {
+    const lease = readWriterLease();
+    if (!lease || lease.id !== INSTANCE_ID) return false;
+    localStorage.setItem(WRITER_LEASE_KEY, JSON.stringify({ id: INSTANCE_ID, at: Date.now() }));
+    return true;
+  } catch (e) { return false; }
+}
+function scheduleWriterHeartbeat() {
+  clearTimeout(writerHeartbeat);
+  if (writerActive !== true) return;
+  writerHeartbeat = setTimeout(async () => {
+    // 隐藏页的定时器会被节流，这时不续租；可见时先续自己的租约再校验，避免
+    // 「心跳先跑、visibilitychange 后到」时把本页误判成失权。
+    if (!document.hidden) {
+      try { await serializeStorage(() => { renewOwnLease(); return ensureWriter(); }); } catch (e) { loseWriter(); }
+    }
+    scheduleWriterHeartbeat();
+  }, 5000);
+}
 function releaseWriterLease() {
-  writerActive = false;
+  clearTimeout(writerHeartbeat);
+  writerActive = false; writerGeneration++;
   try { const l = readWriterLease(); if (l && l.id === INSTANCE_ID) localStorage.removeItem(WRITER_LEASE_KEY); } catch (e) {}
 }
+window.addEventListener('storage', (event) => {
+  if (event.key !== WRITER_LEASE_KEY && event.key !== null) return;
+  try {
+    const lease = event.newValue ? JSON.parse(event.newValue) : null;
+    if (!lease || lease.id !== INSTANCE_ID) loseWriter();
+  } catch (e) { loseWriter(); }
+});
 
-// Keep an uninterrupted single page writable; a suspended/expired page must refresh.
-setInterval(() => { if (writerActive === true) ensureWriter(); }, 5000);
+// 浏览器会对隐藏页的定时器节流，心跳停 20 秒以上就会把自己的租约放过期。
+// 回到前台时若租约仍是本页的，续上；已被别的页改掉或删掉，就按失权处理，不抢回来。
+window.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  renewOwnLease();
+});
 
-const pendingKV = {};
+const pendingKV = {}, pendingVersion = Object.create(null);
 let kvTimer = null, saveFailTimer = null, kvFailCount = 0;
-let kvFlushChain = Promise.resolve();
 const KV_LABELS = {
   wrong: '错题本', settings: '设置', stats: '统计', daily: '每日进度',
   markLog: '标记记录', markReportAt: '标记状态', blocked: '屏蔽词',
@@ -856,54 +1208,60 @@ function toastSaveFail(keys, error) {
   toast(`${kvFailLabel(keys)}，可先导出备份`);
 }
 
-async function flushKV() {
+let kvFlushQueue = Promise.resolve();
+function flushKV() {
   clearTimeout(kvTimer);
   kvTimer = null;
   const run = async () => {
-    if (!ensureWriter()) { toastSaveFail(Object.keys(pendingKV), writerConflict()); return false; }
+    if (!ensureWriter()) { toastSaveFail(Object.keys(pendingKV), writerError()); return false; }
     const keys = Object.keys(pendingKV);
     if (!keys.length) return flushPendingSrs();
-    const batch = {};
-    keys.forEach((k) => { batch[k] = pendingKV[k]; });
+    const revisions = { ...pendingVersion };
     try {
-      for (const k of keys) {
-        await DB.put('kv', { key: k, value: batch[k] });
-        if (pendingKV[k] === batch[k]) delete pendingKV[k];
-      }
-      try { window.dispatchEvent(new CustomEvent('worddesk:storage-ok', { detail: { keys } })); } catch (e) {}
+      await DB.putMany('kv', keys.map((key) => ({ key, value: pendingKV[key] })));
+      const saved = keys.filter((key) => pendingVersion[key] === revisions[key]);
+      for (const key of saved) delete pendingKV[key];
+      if (typeof CustomEvent === 'function') window.dispatchEvent(new CustomEvent('worddesk:storage-ok', { detail: { keys: saved } }));
       return flushPendingSrs();
     } catch (e) {
       toastSaveFail(keys, e);
       return false;
     }
   };
-  const next = kvFlushChain.then(run, run);
-  kvFlushChain = next;
-  return next;
+  kvFlushQueue = kvFlushQueue.then(run, run);
+  return kvFlushQueue;
 }
 
-const pendingSrs = new Set();
+const pendingSrs = new Map();
 async function flushPendingSrs() {
   if (!pendingSrs.size) return true;
   let ok = true;
-  for (const key of Array.from(pendingSrs)) {
-    const rec = srsMap[key];
-    if (!rec) { pendingSrs.delete(key); continue; }
-    try { await DB.put('srs', rec); pendingSrs.delete(key); } catch (e) { ok = false; }
+  for (const [key, rec] of Array.from(pendingSrs)) {
+    if (pendingSrs.get(key) !== rec) continue;
+    try {
+      await DB.put('srs', rec);
+      if (pendingSrs.get(key) === rec) pendingSrs.delete(key);
+    } catch (e) { ok = false; }
   }
   return ok;
 }
 function saveKV(key, value) {
+  // A later save may mutate the very same object. Compare snapshots, not aliases.
+  pendingVersion[key] = (pendingVersion[key] || 0) + 1;
   pendingKV[key] = value;
   clearTimeout(kvTimer);
   kvTimer = setTimeout(flushKV, 220);
 }
 async function saveSrs(record) {
   const key = record && record.word;
-  if (key) pendingSrs.add(key);
-  if (!ensureWriter()) { toastSaveFail([], writerConflict()); return false; }
-  try { await DB.put('srs', record); if (key) pendingSrs.delete(key); return true; }
-  catch (e) { if (key) pendingSrs.add(key); toastSaveFail(); return false; }
+  const copy = JSON.parse(JSON.stringify(record));
+  if (key) pendingSrs.set(key, copy);
+  if (!ensureWriter()) { toastSaveFail([], writerError()); return false; }
+  try {
+    await DB.put('srs', copy);
+    if (key && pendingSrs.get(key) === copy) pendingSrs.delete(key);
+    return true;
+  } catch (e) { toastSaveFail(); return false; }
 }
 const saveWrong = () => saveKV('wrong', wrongBook);
 const saveSettings = () => saveKV('settings', settings);
@@ -911,24 +1269,12 @@ const saveStats = () => { saveKV('stats', stats); saveKV('daily', daily); };
 
 async function loadState() {
   await DB.init();
-  ensureWriter();
+  await serializeStorage(() => ensureWriter());
+  scheduleWriterHeartbeat();
   const kvRows = await DB.allStrict('kv');
   const kv = {};
   kvRows.forEach((r) => { kv[r.key] = r.value; });
   if (kv.settings) settings = sanitizeBackupSettings(kv.settings);
-  if (!['en2zh', 'zh2en', 'listen'].includes(settings.direction)) settings.direction = 'en2zh';
-  if (settings.direction === 'listen' && !FEATURES.listenDictation) settings.direction = 'en2zh';
-  settings.listenRate = Number(settings.listenRate) === 0.8 ? 0.8 : 1;
-  settings.haptic = settings.haptic !== false;
-  settings.includeSpell = settings.includeSpell !== false;
-  settings.showExamples = !!settings.showExamples;
-  if (settings.direction === 'listen' && !settings.includeSpell) settings.direction = 'en2zh';
-  if (kv.audioProbe && typeof kv.audioProbe === 'object') {
-    VOICE.cachedProbe = kv.audioProbe;
-    VOICE.status = kv.audioProbe.status || 'unknown';
-  }
-  if (!Number.isFinite(Number(settings.dailyNew)) || settings.dailyNew < 0) settings.dailyNew = 10;
-  settings.dailyNew = Math.min(DAILY_NEW_MAX, Math.max(0, Number(settings.dailyNew)));
   if (kv.stats) stats = Object.assign(stats, kv.stats);
   daily = normalizeDaily(kv.daily);
   wrongBook = Array.isArray(kv.wrong) ? kv.wrong : [];
@@ -1026,13 +1372,13 @@ function computeStreak() {
 function todaySnapshot() {
   const now = Date.now();
   const words = library();
-  const libIndex = words.index || (words.index = new Map(words.map((w) => [w.lower, w])));
+  const libIndex = words.index;
   const dueList = Object.values(srsMap).filter((r) => r && r.due <= now && libIndex.has(r.word));
   const learnedToday = Object.values(srsMap).filter((r) => r && r.firstReview && !r.fromDrill && libIndex.has(r.word) && dateKey(new Date(r.firstReview)) === dateKey()).length;
   const newLeft = Math.max(0, settings.dailyNew - learnedToday);
   const unlearned = words.filter((w) => !srsMap[w.lower]).length;
   const d = daily[dateKey()] || { reviews: 0, answers: 0, correct: 0 };
-  return { due: Math.min(DAILY_REVIEW_CAP, dueList.length), dueTotal: dueList.length, newLeft: Math.min(newLeft, unlearned), unlearned, done: d.reviews || 0, streak: computeStreak() };
+  return { due: dueList.length, dueTotal: dueList.length, newLeft: Math.min(newLeft, unlearned), unlearned, done: d.reviews || 0, streak: computeStreak() };
 }
 
 /* ---------- 练词：选词面板 ---------- */
@@ -1040,35 +1386,32 @@ function libraryScopeCount() {
   const total = library().length;
   return { total, count: settings.count === 'all' ? total : Math.min(total, Math.max(1, Number(settings.count) || 10)) };
 }
-const isFirstRun = () => !userWords.length && Object.keys(srsMap).length === 0;
 
 function pickerPlan() {
   if (filtersActive()) {
-    const n = filteredWords().length;
-    return { kind: 'filter', count: n, button: n ? `用这 ${n} 个词开始练习` : '没有命中的词', note: `当前筛选命中 ${n} 词` };
+    const count = filteredWords().length;
+    return { kind: 'filter', count, button: count ? `练这 ${count} 个词` : '没有命中的词', note: '' };
   }
-  const first = isFirstRun();
-  if (pickerScope !== 'library') {
-    const plan = buildQueue('review', 'all', false);
-    if (plan.length) {
-      return { kind: 'review', count: plan.length, button: first ? `用 ${plan.length} 个新词试一轮` : `用今日复习计划（${plan.length} 词）开始练习`, note: first ? '第一次使用：先练一轮熟悉流程' : '' };
-    }
+  if (pickerScope === 'library') {
+    const { count } = libraryScopeCount();
+    return { kind: 'library', count, button: count ? '开始额外练习' : '没有可练的词', note: '不改变复习时间，也不计入学习进度' };
   }
-  const { count } = libraryScopeCount();
-  const fallbackNote = pickerScope === 'library' ? '' : '今日无待复习词';
-  return {
-    kind: 'library',
-    count,
-    button: first ? `用 ${count} 个新词试一轮` : (fallbackNote ? `今日无待复习词 · 改用全库 ${count} 词` : `从全库抽 ${count} 词开始练习`),
-    note: first ? '第一次使用：先练一轮熟悉流程' : fallbackNote
-  };
+  const { due, fresh, dueTotal } = dailyBatch();
+  const count = due.length + fresh.length;
+  const note = count ? [due.length && `复习 ${due.length}`, fresh.length && `新学 ${fresh.length}`,
+    dueTotal > due.length && `之后还有 ${dueTotal - due.length} 个到期词`].filter(Boolean).join(' · ') : '现在没有待复习或计划内的新词';
+  const completed = count === 0 && library().length > 0;
+  return { kind: 'review', count, note, button: count ? '开始练习' : completed ? '今日计划已完成' : '词库还没有可练的词', completed };
 }
 
 function renderPractice() {
+  const retry = $('quickWrongBtn'), count = visibleMistakes().length;
+  retry.hidden = !count;
+  $('quickWrongCount').textContent = count + ' 词';
   const t = todaySnapshot();
-  $('planStats').innerHTML = [['待复习', t.due], ['新词', t.newLeft], ['今日已练', t.done], ['连续', `${t.streak} 天`]]
-    .map(([l, v]) => `<span class="plan-stat"><b>${esc(v)}</b>${esc(l)}</span>`).join('')
-    + (isFirstRun() ? '<span class="plan-first-hint">今天还没有复习记录，先试一轮。</span>' : '');
+  const summary = [['今日已练', t.done + ' 个'], ['到期未练', t.due + ' 个']];
+  if (t.streak > 1) summary.push(['连续练习', t.streak + ' 天']);
+  $('planStats').innerHTML = summary.map(([l, v]) => `<span class="plan-stat">${esc(l)} <b>${esc(v)}</b></span>`).join('');
   renderChips();
   renderPickerState();
   renderRootDrill();
@@ -1077,7 +1420,7 @@ function renderPractice() {
 /* ---------- 词根同族词专项 ---------- */
 function drillRoots() {
   if (!rootData) return [];
-  const libMap = new Map(library().map((w) => [w.lower, w]));
+  const libMap = library().index;
   return Object.values(rootData.roots || {})
     .map((r) => ({ id: r.id, form: r.form, zh: r.zh, words: (r.family || []).filter((l) => libMap.has(l)).map((l) => libMap.get(l)) }))
     .filter((r) => r.words.length >= ROOT_DRILL_MIN)
@@ -1102,40 +1445,20 @@ function startDrill(rootId) {
   startSession('drill', 'all', { drillRoot: r.id });
 }
 
-function pickerEmptyHTML() {
+function pickerEmptyHTML(plan) {
+  if (plan?.completed) return '<b>今日计划已完成</b><p>到期后再来。想多练一轮可以切到「额外练习」，不会改变复习时间。</p>';
   return filtersActive()
     ? `<b>这组条件没有命中词</b><p>去掉一个分类或清空条件即可。</p><div class="empty-actions"><button class="btn tiny" type="button" data-picker-action="clear-affix">清空分类</button><button class="btn tiny ghost" type="button" data-picker-action="clear-all">清空全部条件</button><button class="btn tiny ghost" type="button" data-picker-action="library">去词库导入词表</button></div>`
     : `<b>词库还没有可练的词</b><p>先导入词表或新增词条。</p><div class="empty-actions"><button class="btn tiny" type="button" data-picker-action="library">去词库导入或新增</button><button class="btn tiny ghost" type="button" data-picker-action="sample">载入示例词表</button></div>`;
 }
 
-function planAudioWords() {
-  if (filtersActive()) return filteredWords();
-  if (pickerScope === 'library') return library();
-  const plan = buildQueue('review', 'all', false);
-  return plan.length ? plan : library();
-}
-const planHasPlayableAudio = () => !!(FEATURES.listenDictation && ENV.hasIndex && ENV.hasIndex() && planAudioWords().some(hasPlayableAudio));
 
-function syncListenAvailability() {
-  const btn = $('directionSeg') && $('directionSeg').querySelector('button[data-dir="listen"]');
-  const note = $('directionNote');
-  const spellOn = settings.includeSpell !== false;
-  const canListen = spellOn && planHasPlayableAudio();
-  if (btn) btn.disabled = !canListen;
-  if (note) {
-    note.hidden = canListen;
-    if (!canListen) note.textContent = !spellOn ? '已关闭「练习含拼写」，听音拼写不可用' : (ENV.listenFallbackNote || '当前队列没有可播放的发音，听音拼写不可用');
-  }
-  document.querySelectorAll('#directionSeg button').forEach((b) => b.classList.toggle('active', b.dataset.dir === settings.direction));
-  const listen = settings.direction === 'listen';
-  document.querySelectorAll('#answerSeg button').forEach((b) => { b.disabled = listen; });
-  $('answerSeg').classList.toggle('is-disabled', listen);
-}
 
 function renderPickerState() {
   const plan = pickerPlan();
   $('pickerCount').textContent = plan.count;
-  $('pickerCountLabel').textContent = plan.kind === 'filter' ? '命中' : plan.kind === 'review' ? '计划' : '取词';
+  $('pickerCountLabel').textContent = plan.kind === 'filter' ? '符合筛选' : '这轮练';
+  $('pickerCount').closest('.picker-result').hidden = !!plan.completed;
   $('pickerScopeNote').textContent = plan.kind === 'filter' ? '' : plan.note;
   const sum = $('filterSummary');
   if (sum) {
@@ -1143,17 +1466,16 @@ function renderPickerState() {
     sum.textContent = n ? `${n} 项条件` : '';
   }
   const btn = $('startPickerBtn');
-  btn.textContent = plan.count === 0 || ((plan.kind === 'library' || plan.kind === 'review') && plan.note)
-    ? plan.button : (plan.kind === 'library' ? '从全库开始练习' : '开始练习');
+  btn.textContent = plan.button;
+  btn.hidden = !!plan.completed;
   btn.disabled = plan.count === 0;
   if (ENV.onRenderPicker) ENV.onRenderPicker(plan, directionLabel(settings.direction));
-  syncListenAvailability();
   $('scopeSeg').hidden = filtersActive();
   document.querySelectorAll('#scopeSeg button').forEach((b) => b.classList.toggle('active', b.dataset.scope === pickerScope));
   const quickCount = (filters.q ? 1 : 0) + (filters.pos ? 1 : 0) + (filters.letter ? 1 : 0);
   $('moreFilterCount').textContent = quickCount ? `已用 ${quickCount} 个条件` : '';
   if (quickCount) $('moreFilters').open = true;
-  $('pickerHint').textContent = !plan.count ? '' : plan.count < 4 ? '命中词少于 4 个，本轮就练这几个词；选项凑不齐 4 个时会自动改成输入作答' : '';
+  $('pickerHint').textContent = '';
   const empty = $('pickerEmpty');
   empty.hidden = !!plan.count;
   empty.innerHTML = plan.count ? '' : pickerEmptyHTML(plan);
@@ -1189,16 +1511,9 @@ function tagTokens(w, type) {
 }
 const tagText = (type, token) => (type === 'root' ? rootLabel(token) : { form: token, zh: AFFIX_INFO[token] || '未知含义' });
 
-function affixBaseWords(type) {
-  const passPrefix = (w) => !filters.prefixes.size || w.prefixes.some((t) => filters.prefixes.has(t));
-  const passSuffix = (w) => !filters.suffixes.size || w.suffixes.some((t) => filters.suffixes.has(t));
-  const passRoot = (w) => !filters.roots.size || filters.roots.has(wordRootId(w));
-  return library().filter((w) => quickFilterPass(w) && (type === 'prefix' ? passSuffix(w) && passRoot(w) : type === 'suffix' ? passPrefix(w) && passRoot(w) : passPrefix(w) && passSuffix(w)));
-}
-
 function renderChipGroup(type) {
   const counts = new Map();
-  affixBaseWords(type).forEach((w) => tagTokens(w, type).forEach((t) => counts.set(t, (counts.get(t) || 0) + 1)));
+  filteredWords(type).forEach((w) => tagTokens(w, type).forEach((t) => counts.set(t, (counts.get(t) || 0) + 1)));
   const allTags = new Set();
   library().forEach((w) => tagTokens(w, type).forEach((t) => allTags.add(t)));
   const activeSet = type === 'prefix' ? filters.prefixes : type === 'suffix' ? filters.suffixes : filters.roots;
@@ -1276,7 +1591,8 @@ function renderLibrary() {
   grid.innerHTML = list.slice(0, libLimit).map((w) => `
     <article class="word-card" data-word="${esc(w.word)}">
       <div class="wd"><b>${wordDisplayHTML(w)}</b><span class="pos">${esc(w.pos.join('/') || '—')}</span></div>
-      <div class="mn">${esc(w.meanings.join('；') || '暂无释义')}${w.phonetic ? ` · <span class="phon">${esc(w.phonetic)}</span>` : ''}</div>
+      <div class="mn">${esc(w.meanings.join('；') || '暂无释义')}${w.phonetic && !pronunciationSenses(w).length ? ` · <span class="phon">${esc(w.phonetic)}</span>` : ''}</div>
+      ${pronunciationPanelHTML(w)}
       ${examplesHTML(w)}
       <div class="ft">
         <div class="word-tags">
@@ -1287,6 +1603,7 @@ function renderLibrary() {
           ${dueBadgeHTML(w)}
         </div>
         <div class="ops">
+          ${pronunciationSenses(w).length ? '' : `<button class="btn tiny ghost" type="button" data-library-speak="${esc(w.word)}" data-audio-replay="1" data-audio-name="${esc(w.word)}" aria-label="播放 ${esc(w.word)} 的发音"><span data-audio-label>▷ 发音</span></button>`}
           ${w.origin === 'user' ? `<button class="btn tiny" type="button" data-edit="${esc(w.word)}">编辑</button><button class="btn tiny ghost" type="button" data-del="${esc(w.word)}">删除</button>` : ''}
           <button class="btn tiny ghost block-lib-btn" type="button" data-block-lib="${esc(w.word)}" title="以后不想再看到这个词">不需要</button>
         </div>
@@ -1296,8 +1613,9 @@ function renderLibrary() {
 }
 
 /* ---------- 错题本 ---------- */
+const visibleMistakes = () => wrongBook.filter((x) => !isHiddenWord(x.word));
 function renderWrong() {
-  const visible = wrongBook.filter((x) => !isHiddenWord(x.word));
+  const visible = visibleMistakes();
   setCounter($('wrongCount'), `${visible.length} 词`);
   const box = $('wrongList');
   if (!visible.length) { box.innerHTML = '<div class="empty-state"><b>错题本是空的</b>练习中答错的词会自动收进来，答对后自动移出。</div>'; return; }
@@ -1408,23 +1726,34 @@ const FIRST_BACKUP_HINT_KEY = 'wd-backup-export-hint-v1';
 const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
 async function buildProgressPayload() {
-  // Export this page's snapshot, including refused SRS writes, not another tab's state.
-  const srsRecords = Object.values(srsMap);
-  return {
-    app: 'word-desk', kind: 'backup', schemaVersion: BACKUP_SCHEMA, appVersion: CONFIG.version, exportedAt: new Date().toISOString(),
-    data: {
-      userWords: userWords.map((w) => ({
-        word: w.word, meanings: w.meanings, pos: w.pos, prefixes: w.prefixes, suffixes: w.suffixes,
-        phonetic: w.phonetic, freqRank: w.freqRank, origin: w.origin, source: w.source, examples: w.examples,
-        examTags: w.examTags, lemma: w.lemma, exchange: w.exchange, confidence: w.confidence, affixConfidence: w.affixConfidence,
-        createdAt: w.createdAt, updatedAt: w.updatedAt
-      })),
-      srs: srsRecords, wrongBook, blocked: blockedOrder.slice(), settings: Object.assign({}, settings), daily, stats, pasteList,
-      pendingKV: JSON.parse(JSON.stringify(pendingKV)),
-      sceneLibrary: window.WordDeskScenes && window.WordDeskScenes.exportDraft ? window.WordDeskScenes.exportDraft() : null
-    },
-    summary: { userWords: userWords.length, srsRecords: srsRecords.length, wrongWords: wrongBook.length, blocked: blockedOrder.length, dailyDays: Object.keys(daily).length }
-  };
+  await kvFlushQueue;
+  // Queue behind writes and hold the same cross-tab lock while reading. Export
+  // must still work when writes fail or this page has permanently yielded.
+  return DB.readScope(async (storage) => {
+    const records = ENV.mode === 'plugin' ? Object.values(srsMap) : await storage.allStrict('srs');
+    const byWord = new Map(records.map((r) => [r.word, r]));
+    const { report, endpoint, ...portableSettings } = settings;
+    const drafts = ENV.mode === 'plugin' ? { ...pendingKV } : {};
+    delete drafts.settings;
+    pendingSrs.forEach((record, word) => byWord.set(word, record));
+    const srsRecords = Array.from(byWord.values());
+    // Capture all memory synchronously after the read; reviews arriving during
+    // that read are in pendingSrs. Never clear pending edits or expose aliases.
+    return JSON.parse(JSON.stringify({
+      app: 'word-desk', kind: 'backup', schemaVersion: BACKUP_SCHEMA, appVersion: CONFIG.version, exportedAt: new Date().toISOString(),
+      data: {
+        userWords: userWords.map((w) => ({
+          word: w.word, meanings: w.meanings, pos: w.pos, prefixes: w.prefixes, suffixes: w.suffixes,
+          phonetic: w.phonetic, freqRank: w.freqRank, origin: w.origin, source: w.source, examples: w.examples,
+          examTags: w.examTags, lemma: w.lemma, exchange: w.exchange, confidence: w.confidence, affixConfidence: w.affixConfidence,
+          createdAt: w.createdAt, updatedAt: w.updatedAt
+        })),
+        srs: srsRecords, wrongBook, blocked: blockedOrder, settings: portableSettings, daily, stats, pasteList,
+        ...(ENV.mode === 'plugin' ? { pendingKV: drafts, sceneLibrary: window.WordDeskScenes?.exportDraft?.() ?? null } : {})
+      },
+      summary: { userWords: userWords.length, srsRecords: srsRecords.length, wrongWords: wrongBook.length, blocked: blockedOrder.length, dailyDays: Object.keys(daily).length }
+    }));
+  });
 }
 
 async function exportProgress() {
@@ -1446,20 +1775,19 @@ async function exportProgress() {
 function sanitizeBackupSettings(raw) {
   const src = isPlainObject(raw) ? raw : {};
   const merged = Object.assign({}, settings);
-  ['direction', 'answerType', 'count', 'dailyNew', 'listenRate', 'shuffle', 'haptic', 'includeSpell', 'showExamples', 'report', 'endpoint', 'libMode'].forEach((k) => {
+  ['direction', 'answerType', 'count', 'dailyNew', 'reviewBatch', 'listenRate', 'shuffle', 'haptic', 'includeSpell', 'showExamples', 'report', 'endpoint', 'libMode'].forEach((k) => {
     if (Object.prototype.hasOwnProperty.call(src, k)) merged[k] = src[k];
   });
-  if (!['en2zh', 'zh2en', 'listen'].includes(merged.direction)) merged.direction = 'en2zh';
-  if (merged.direction === 'listen' && !FEATURES.listenDictation) merged.direction = 'en2zh';
+  if (!['en2zh', 'zh2en'].includes(merged.direction)) merged.direction = 'en2zh';
   if (!['choice', 'input'].includes(merged.answerType)) merged.answerType = 'choice';
   merged.count = ['10', '20', 'all'].includes(String(merged.count)) ? String(merged.count) : '10';
   merged.dailyNew = Math.min(DAILY_NEW_MAX, Math.max(0, Number(merged.dailyNew) || 0));
+  merged.reviewBatch = Number(merged.reviewBatch) === 10 ? 10 : 5;
   merged.listenRate = Number(merged.listenRate) === 0.8 ? 0.8 : 1;
   merged.shuffle = merged.shuffle !== false;
   merged.haptic = merged.haptic !== false;
   merged.includeSpell = merged.includeSpell !== false;
   merged.showExamples = !!merged.showExamples;
-  if (merged.direction === 'listen' && !merged.includeSpell) merged.direction = 'en2zh';
   merged.report = !!merged.report;
   if (typeof merged.endpoint === 'string' && merged.endpoint) {
     try {
@@ -1538,7 +1866,8 @@ function parseBackup(raw) {
     srs: (Array.isArray(d.srs) ? d.srs : []).map(normalizeSrsRecord).filter(Boolean),
     wrongBook: (Array.isArray(d.wrongBook) ? d.wrongBook : []).map(normalizeWrongEntry).filter(Boolean),
     blocked: (Array.isArray(d.blocked) ? d.blocked : []).map((w) => normalizeEnglish(typeof w === 'string' ? w : (w && w.word))).filter(Boolean),
-    settings: sanitizeBackupSettings(d.settings),
+    // A downloaded backup must never opt this device in to a new reporting service.
+    settings: { ...sanitizeBackupSettings(d.settings), report: settings.report, endpoint: settings.endpoint },
     daily: normalizeDaily(d.daily),
     stats: isPlainObject(d.stats) ? d.stats : {},
     pasteList: isPlainObject(d.pasteList) && Array.isArray(d.pasteList.words) && d.pasteList.words.length
@@ -1605,11 +1934,12 @@ function backupPreviewHTML(b) {
   const extra = [];
   const scenes = b.sceneLibrary && Array.isArray(b.sceneLibrary.scenes) ? b.sceneLibrary.scenes.length : 0;
   const drafts = Object.keys(b.pendingKV).length;
-  if (scenes) extra.push(`场景草稿 <b>${scenes}</b> 条`);
-  if (drafts) extra.push(`未落盘改动 <b>${drafts}</b> 项`);
+  if (scenes && ENV.mode === 'plugin') extra.push(`场景草稿 <b>${scenes}</b> 条`);
+  if (drafts && ENV.mode === 'plugin') extra.push(`未落盘改动 <b>${drafts}</b> 项`);
   return `<p>备份导出时间：<b>${esc(when)}</b>${b.appVersion ? ` · 应用版本 ${esc(b.appVersion)}` : ''}</p>`
     + `<p>将合并恢复：<b>${b.userWords.length}</b> 个自建词条 · <b>${b.srs.length}</b> 条复习记录 · <b>${b.wrongBook.length}</b> 个错题 · <b>${b.blocked.length}</b> 个屏蔽词${extra.length ? '；另带回' + extra.join('、') : ''}。</p>`
-    + '<p>同词取较新的记录，不删除本机更新的数据；场景库同理，本机更新的或本页没保存的场景不会被替换。恢复完成后页面会自动重载。</p>';
+    + '<p>同词保留较新的记录。上报地址和开关仍使用本机设置。恢复后自动重载。</p>'
+    + (ENV.mode === 'plugin' ? '<p>本机更新或未保存的场景不会被替换。</p>' : '');
 }
 
 async function handleBackupFile(file) {
@@ -1634,120 +1964,76 @@ async function handleBackupFile(file) {
   }
 }
 
-function snapshotLocalState() {
-  return {
-    settings: Object.assign({}, settings), blockedOrder: blockedOrder.slice(), userWords: userWords.slice(),
-    srsMap: Object.assign(Object.create(null), srsMap), wrongBook: wrongBook.slice(),
-    daily: JSON.parse(JSON.stringify(daily)), stats: Object.assign({}, stats),
-    pasteList: pasteList ? { words: pasteList.words.slice(), createdAt: pasteList.createdAt } : null,
-    markLog: JSON.parse(JSON.stringify(markLog)), markReportAt: Object.assign({}, markReportAt)
-  };
-}
-function restoreLocalState(snap) {
-  Object.keys(settings).forEach((k) => delete settings[k]); Object.assign(settings, snap.settings);
-  blockedOrder = snap.blockedOrder; blockedWords = new Set(blockedOrder);
-  userWords = snap.userWords; srsMap = snap.srsMap; wrongBook = snap.wrongBook;
-  Object.keys(daily).forEach((k) => delete daily[k]); Object.assign(daily, snap.daily);
-  Object.keys(stats).forEach((k) => delete stats[k]); Object.assign(stats, snap.stats);
-  pasteList = snap.pasteList;
-  markLog = snap.markLog; markReportAt = snap.markReportAt;
-}
-async function rollbackBackupWrites(ops) {
-  for (const op of ops.slice().reverse()) {
-    try {
-      if (op.store === 'kv') {
-        if (op.prev == null) await DB.del('kv', op.key); else await DB.put('kv', { key: op.key, value: op.prev });
-      } else {
-        for (const rec of (op.revert || []).slice().reverse()) {
-          if (rec.prev) await DB.put(op.store, rec.prev); else await DB.del(op.store, rec.key);
-        }
-      }
-    } catch (e) {}
-  }
-}
-
 async function applyBackup(b) {
-  if (!await flushKV()) throw writerConflict();
-  clearTimeout(kvTimer);
-  const snap = snapshotLocalState(), revert = [];
-  let sceneNote = '';
-  try {
-    const blockedSet = new Set(blockedOrder), nextBlocked = blockedOrder.slice();
-    (Array.isArray(b.blocked) ? b.blocked : []).forEach((k) => { if (!blockedSet.has(k)) { blockedSet.add(k); nextBlocked.push(k); } });
-    await DB.put('kv', { key: 'blocked', value: nextBlocked });
-    revert.push({ store: 'kv', key: 'blocked', prev: snap.blockedOrder });
-    blockedOrder = nextBlocked; blockedWords = blockedSet;
+  if (!ensureWriter()) throw writerError();
+  if (!(await flushKV())) throw new Error('未保存进度尚未落盘，请先导出备份后重试');
+  const scenes = ENV.mode === 'plugin' ? window.WordDeskScenes : null;
+  const hadDraft = !!scenes?.hasUnsaved?.();
+  // Flushing a scene enters DB.put; never request a nested Web Lock.
+  if (hadDraft && (await scenes.flush()) === false) throw new Error('场景草稿尚未保存，请先导出备份');
+  const note = await DB.writeScope((storage) => applyBackupWrites(b, storage, hadDraft));
+  track('backup_import_ok', { userWords: (b.userWords || []).length, srs: (b.srs || []).length });
+  toast('恢复完成，页面即将重载' + (note ? '。' + note : ''));
+  setTimeout(() => location.reload(), 300);
+}
 
-    const userOps = [];
-    (b.userWords || []).forEach((w) => {
-      if (!w || !w.lower) return;
-      const idx = userWords.findIndex((x) => x.lower === w.lower);
-      if (idx >= 0 && (Number(userWords[idx].updatedAt) || 0) >= (Number(w.updatedAt) || 0)) return;
-      const prev = idx >= 0 ? userWords[idx] : null;
-      if (idx >= 0) userWords[idx] = w; else userWords.push(w);
-      userOps.push({ w, prev, key: w.lower });
-    });
-    for (const op of userOps) { await DB.put('userWords', op.w); revert.push({ store: 'userWords', revert: [{ prev: op.prev, key: op.key }] }); }
-
-    const srsOps = [];
-    (b.srs || []).forEach((r) => {
-      if (!r || !r.word) return;
-      const existing = srsMap[r.word];
-      if (existing && (Number(existing.lastReview) || 0) >= (Number(r.lastReview) || 0)) return;
-      srsMap[r.word] = r;
-      srsOps.push({ w: r, prev: existing || null, key: r.word });
-    });
-    for (const op of srsOps) { await DB.put('srs', op.w); revert.push({ store: 'srs', revert: [{ prev: op.prev, key: op.key }] }); }
-
-    (b.wrongBook || []).forEach((x) => {
-      const key = normalizeEnglish(x.word), idx = wrongBook.findIndex((y) => normalizeEnglish(y.word) === key);
-      if (idx >= 0) {
-        const prev = wrongBook[idx];
-        const base = (Number(x.lastAt) || 0) > (Number(prev.lastAt) || 0) ? Object.assign({}, prev, x) : Object.assign({}, x, prev);
-        base.count = Math.max(Number(prev.count) || 1, Number(x.count) || 1);
-        base.lastAt = Math.max(Number(prev.lastAt) || 0, Number(x.lastAt) || 0);
-        wrongBook[idx] = base;
-      } else wrongBook.unshift(x);
-    });
-    await DB.put('kv', { key: 'wrong', value: wrongBook.slice() }); revert.push({ store: 'kv', key: 'wrong', prev: snap.wrongBook });
-
-    b.daily = normalizeDaily(b.daily);
-    Object.keys(b.daily).forEach((day) => {
-      const inc = b.daily[day];
-      if (!isPlainObject(inc)) return;
-      if (!isPlainObject(daily[day])) { daily[day] = Object.assign({}, inc); return; }
-      Object.keys(inc).forEach((k) => { if (typeof inc[k] === 'number') daily[day][k] = Math.max(Number(daily[day][k]) || 0, inc[k]); });
-    });
-    Object.keys(isPlainObject(b.stats) ? b.stats : {}).forEach((k) => {
-      const n = Number(b.stats[k]);
-      if (Number.isSafeInteger(n) && n >= 0) stats[k] = Math.max(Number(stats[k]) || 0, n);
-    });
-    await DB.put('kv', { key: 'daily', value: daily }); revert.push({ store: 'kv', key: 'daily', prev: snap.daily });
-    await DB.put('kv', { key: 'stats', value: stats }); revert.push({ store: 'kv', key: 'stats', prev: snap.stats });
-    if (b.pasteList) {
-      pasteList = b.pasteList;
-      await DB.put('kv', { key: 'pasteList', value: pasteList }); revert.push({ store: 'kv', key: 'pasteList', prev: snap.pasteList });
+async function applyBackupWrites(b, DB, hadDraft) {
+  // Compute a prospective state off to the side. On a write failure, neither
+  // the current page nor the database can be left with half an import.
+  const user = new Map(userWords.map((w) => [w.lower, w]));
+  const reviews = new Map(Object.entries(srsMap));
+  const mistakes = new Map(wrongBook.map((w) => [normalizeEnglish(w.word), w]));
+  function mergeNewer(records, incoming, id, time) {
+    const changed = new Map();
+    for (const w of incoming || []) {
+      if (!w?.[id]) continue;
+      const prev = records.get(w[id]);
+      if (prev && (Number(prev[time]) || 0) >= (Number(w[time]) || 0)) continue;
+      records.set(w[id], w);
+      changed.set(w[id], w);
     }
-    await DB.put('kv', { key: 'settings', value: b.settings }); revert.push({ store: 'kv', key: 'settings', prev: snap.settings });
-    Object.assign(settings, b.settings);
-
-    // 导出页没落盘的内容。错题、设置、统计、屏蔽词、粘贴列表在上面已按各自的合并规则恢复，
-    // 不整份覆盖；其余键原样写回。
-    const kvRows = {};
-    (await DB.allStrict('kv')).forEach((row) => { if (row && typeof row.key === 'string') kvRows[row.key] = row.value; });
-    const drafts = Object.assign({}, b.pendingKV);
-    ['blocked', 'wrong', 'settings', 'stats', 'daily', 'pasteList'].forEach((key) => { delete drafts[key]; });
-    const scenes = window.WordDeskScenes, sceneKey = 'sceneLibrary.v1';
+    return [...changed.values()];
+  }
+  const imported = mergeNewer(user, b.userWords, 'lower', 'updatedAt');
+  const studied = mergeNewer(reviews, b.srs, 'word', 'lastReview');
+  for (const w of b.wrongBook || []) {
+    const key = normalizeEnglish(w.word), prev = mistakes.get(key);
+    const newest = !prev || Number(w.lastAt || 0) > Number(prev.lastAt || 0) ? { ...prev, ...w } : { ...w, ...prev };
+    newest.count = Math.max(Number(prev?.count) || 1, Number(w.count) || 1);
+    mistakes.set(key, newest);
+  }
+  const mergeCounts = (mine, extra) => {
+    const next = { ...mine };
+    for (const [k, n] of Object.entries(extra || {})) {
+      if (Number.isSafeInteger(n) && n >= 0) next[k] = Math.max(Number(next[k]) || 0, n);
+    }
+    return next;
+  };
+  const days = { ...daily };
+  for (const [day, counts] of Object.entries(normalizeDaily(b.daily))) days[day] = mergeCounts(days[day], counts);
+  const kv = {
+    blocked: [...new Set([...blockedOrder, ...(b.blocked || [])])],
+    wrong: [...mistakes.values()].sort((a, b) => Number(b.lastAt || 0) - Number(a.lastAt || 0)),
+    daily: days, stats: mergeCounts(stats, b.stats), settings: { ...b.settings, report: settings.report, endpoint: settings.endpoint }
+  };
+  if (b.pasteList) kv.pasteList = b.pasteList;
+  const scenes = ENV.mode === 'plugin' ? window.WordDeskScenes : null;
+  const sceneKey = 'sceneLibrary.v1';
+  let previousScene, sceneNote = '';
+  if (ENV.mode === 'plugin') {
+    const kvRows = Object.create(null);
+    for (const row of await DB.allStrict('kv')) if (row?.key) kvRows[row.key] = row.value;
+    const drafts = { ...b.pendingKV };
+    // These keys are handled by the versioned paths above or are device-specific.
+    for (const key of ['blocked', 'wrong', 'settings', 'stats', 'daily', 'pasteList', 'audioProbe', 'content', 'extPacks']) delete drafts[key];
     const sceneAPI = scenes && ['flush', 'hasUnsaved', 'reloadStore'].every((name) => typeof scenes[name] === 'function') ? scenes : null;
     const sceneLib = sceneAPI ? (b.sceneLibrary || drafts[sceneKey] || null) : null;
     delete drafts[sceneKey];
     if (sceneLib) {
-      // 本机库的时间戳和「本页还有没保存的场景」都要在 flush 之前取：flush 会把草稿落盘并清掉 dirty。
-      const local = kvRows[sceneKey], exportedAt = Date.parse(b.exportedAt) || 0;
-      const localNewer = !!local && exportedAt > 0 && (Number(local.updatedAt) || 0) > exportedAt;
-      const hadUnsaved = sceneAPI.hasUnsaved();
-      try { await sceneAPI.flush(); } catch (e) {}
-      if (localNewer || hadUnsaved) sceneNote = '场景库没恢复：本机有更新或没保存的场景，本页的保持不变';
+      previousScene = kvRows[sceneKey];
+      const local = previousScene, exportedAt = Date.parse(b.exportedAt) || 0;
+      const localNewer = local && (Number(local.updatedAt) || 0) > exportedAt;
+      if (localNewer || hadDraft || sceneAPI.hasUnsaved()) sceneNote = '场景库没恢复：本机有更新或没保存的场景，本页的保持不变';
       else drafts[sceneKey] = sceneLib;
     }
     // 这四个键跟本机绑得更紧：audioProbe 只跟导出那台设备有关，整键不导入；
@@ -1759,30 +2045,33 @@ async function applyBackup(b) {
         if (merged === null) continue;
         drafts[key] = merged;
       }
-      await DB.put('kv', { key, value: drafts[key] });
-      revert.push({ store: 'kv', key, prev: kvRows[key] === undefined ? null : kvRows[key] });
-      if (key === 'markLog') markLog = drafts[key];
-      else if (key === 'markReportAt') markReportAt = drafts[key];
+      if (key !== 'constructor' && key !== 'prototype') kv[key] = drafts[key];
     }
-    if (sceneLib && drafts[sceneKey]) {
-      // 场景模块读不回这份库就撤回：磁盘上不留一份读不出的库，内存里也还是原来那份。
-      let info = null;
-      try { info = await sceneAPI.reloadStore(true); } catch (e) {}
-      if (!info || info.state !== 'ok') {
-        const prev = kvRows[sceneKey];
-        if (prev === undefined) await DB.del('kv', sceneKey); else await DB.put('kv', { key: sceneKey, value: prev });
-        try { await sceneAPI.reloadStore(true); } catch (e) {}
-        sceneNote = '场景库没恢复：备份里的场景库读不出来，本机的保持不变';
-      }
-    }
-  } catch (e) {
-    restoreLocalState(snap);
-    await rollbackBackupWrites(revert);
-    throw e;
+    if (!sceneAPI && (b.sceneLibrary || b.pendingKV?.[sceneKey])) sceneNote = '本页场景库未就绪，场景内容未导入';
   }
-  track('backup_import_ok', { userWords: (b.userWords || []).length, srs: (b.srs || []).length });
-  toast('恢复完成，页面即将重载' + (sceneNote ? '。' + sceneNote : ''));
-  setTimeout(() => location.reload(), 300);
+  await DB.commit({
+    userWords: { put: imported }, srs: { put: studied },
+    kv: { put: Object.entries(kv).map(([key, value]) => ({ key, value })) }
+  });
+  userWords = [...user.values()];
+  srsMap = Object.assign(Object.create(null), Object.fromEntries(reviews));
+  blockedOrder = kv.blocked; blockedWords = new Set(blockedOrder);
+  wrongBook = kv.wrong; daily = days; stats = kv.stats;
+  Object.assign(settings, kv.settings);
+  if (kv.pasteList) pasteList = kv.pasteList;
+  if (kv.markLog) markLog = kv.markLog;
+  if (kv.markReportAt) markReportAt = kv.markReportAt;
+  if (kv[sceneKey]) {
+    let info;
+    try { info = await scenes.reloadStore(true); } catch (e) {}
+    if (info?.state !== 'ok') {
+      if (previousScene === undefined) await DB.del('kv', sceneKey);
+      else await DB.put('kv', { key: sceneKey, value: previousScene });
+      try { await scenes.reloadStore(true); } catch (e) {}
+      sceneNote = '场景库没恢复：备份里的场景库读不出来，本机的保持不变';
+    }
+  }
+  return sceneNote;
 }
 
 /* ---------- 简化版 FSRS 调度 ---------- */
@@ -1902,15 +2191,25 @@ function countTodayNew() {
   return Object.values(srsMap).filter((r) => r && r.firstReview && !r.fromDrill && libIndex.has(r.word) && dateKey(new Date(r.firstReview)) === dateKey()).length;
 }
 
+function dailyBatch(now = Date.now()) {
+  const lib = library(), index = lib.index, max = Number(settings.reviewBatch) === 10 ? 10 : 5;
+  const due = Object.values(srsMap).filter((r) => r && r.due <= now && index.has(r.word))
+    .sort((a, b) => a.due - b.due);
+  const dueWords = due.slice(0, max).map((r) => index.get(r.word));
+  const quota = Math.max(0, settings.dailyNew - countTodayNew());
+  const newCount = Math.max(0, Math.min(max - dueWords.length, quota, due.length ? 2 : max));
+  const freq = (w) => Number(w.freqRank) > 0 ? Number(w.freqRank) : Infinity;
+  const fresh = newCount ? lib.filter((w) => !srsMap[w.lower])
+    .sort((a,b) => Number(b.origin === 'user') - Number(a.origin === 'user') || freq(a) - freq(b))
+    .slice(0, newCount) : [];
+  return { due: dueWords, fresh, dueTotal: due.length };
+}
+
 function buildQueue(source, count, doShuffle, drillRoot, reviewWords) {
   let words = [];
   if (source === 'review') {
-    const now = Date.now(), lib = library(), libIndex = lib.index || (lib.index = new Map(lib.map((w) => [w.lower, w])));
-    const due = Object.values(srsMap).filter((r) => r && r.due <= now && libIndex.has(r.word)).sort((a, b) => a.due - b.due).slice(0, DAILY_REVIEW_CAP);
-    const remainingNew = Math.max(0, settings.dailyNew - countTodayNew());
-    const newPool = lib.filter((w) => !srsMap[w.lower]);
-    const newTake = Math.min(remainingNew, due.length ? Math.max(3, Math.ceil(due.length / 3)) : remainingNew, newPool.length);
-    words = due.map((r) => libIndex.get(r.word)).concat((doShuffle ? shuffle(newPool) : newPool).slice(0, newTake));
+    const batch = dailyBatch();
+    words = batch.due.concat(batch.fresh);
   } else if (source === 'filter') words = filteredWords();
   else if (source === 'library') words = library();
   else if (source === 'list') words = (pasteList && Array.isArray(pasteList.words) ? pasteList.words : []).map((l) => findWord(l)).filter(Boolean);
@@ -1918,7 +2217,7 @@ function buildQueue(source, count, doShuffle, drillRoot, reviewWords) {
     const r = rootData && rootData.roots ? rootData.roots[drillRoot] : null;
     words = (r ? r.family : []).map((l) => findWord(l)).filter(Boolean);
   } else if (source === 'sceneReview') words = Array.isArray(reviewWords) ? reviewWords.filter(Boolean) : [];
-  else words = wrongBook.filter((x) => !isHiddenWord(x.word)).map((x) => findWord(x.word.toLowerCase()) || makeWord(x, 'user')).filter(Boolean);
+  else words = visibleMistakes().map((x) => findWord(x.word.toLowerCase()) || makeWord(x, 'user')).filter(Boolean);
 
   if (doShuffle && source !== 'review' && source !== 'sceneReview') words = shuffle(words);
   if (source === 'drill') return words.slice(0, ROOT_DRILL_MAX);
@@ -1926,42 +2225,57 @@ function buildQueue(source, count, doShuffle, drillRoot, reviewWords) {
 }
 
 /* ---------- 训练卡片与阶段 ---------- */
-const STEP_LABELS = { breakdown: '拆解', clue: '线索', guess: '猜义', reveal: '验证', recall: '拼写', listen: '听音' };
-const DIR_LABELS = { en2zh: '英译中', zh2en: '中译英', listen: '听音拼写' };
+const STEP_LABELS = { breakdown: '拆解', clue: '线索', guess: '猜义', reveal: '验证', recall: '拼写' };
+const DIR_LABELS = { en2zh: '英译中', zh2en: '中译英' };
 const directionLabel = (dir) => DIR_LABELS[dir] || '英译中';
 
 function makeCard(w) {
-  let dir = settings.direction, audioGated = false;
-  if (dir === 'listen' && settings.includeSpell === false) dir = 'en2zh';
-  if (dir === 'listen' && !hasPlayableAudio(w)) { dir = 'en2zh'; audioGated = true; }
+  const dir = settings.direction === 'zh2en' ? 'zh2en' : 'en2zh';
   const conf = wordConfidence(w);
-  let steps = dir === 'listen'
-    ? ['listen', 'reveal']
-    : dir === 'en2zh'
-      ? ((w.prefixes.length || w.suffixes.length) && conf >= AFFIX_MIN_CONF ? ['breakdown', 'guess', 'reveal', 'recall'] : ['guess', 'reveal', 'recall'])
-      : ['clue', 'guess', 'reveal', 'recall'];
+  let steps = dir === 'en2zh'
+    ? ((w.prefixes.length || w.suffixes.length) && conf >= AFFIX_MIN_CONF ? ['breakdown', 'guess', 'reveal', 'recall'] : ['guess', 'reveal', 'recall'])
+    : ['clue', 'guess', 'reveal', 'recall'];
   if (settings.includeSpell === false) steps = steps.filter((s) => s !== 'recall');
-  return demoteListenSteps({
-    word: w, dir, audioGated, method: settings.answerType, confidence: conf, steps, step: 0,
+  return {
+    word: w, dir, method: settings.answerType, confidence: conf, steps, step: 0,
     stageShownAt: Date.now(), guess: '', guessOk: null, guessMs: 0, choices: [], selected: -1,
-    recallOk: null, result: null, record: null, audioPlayed: false, audioAutoTried: false, listenFailed: false, listenFallback: ''
-  });
+    recallOk: null, result: null, record: null
+  };
 }
 
-function demoteListenSteps(card) {
-  if (!card || FEATURES.listenDictation) return card;
-  const i = Array.isArray(card.steps) ? card.steps.indexOf('listen') : -1;
-  if (i >= 0) { card.steps[i] = 'recall'; card.dir = 'en2zh'; card.listenDemoted = true; }
-  return card;
-}
 
 const currentCard = () => (session && session.queue[session.index] ? session.queue[session.index] : null);
 const cardStage = (card) => card.steps[card.step] || 'result';
 const stepLabelFor = (card, step) => (step === 'recall' && card.dir === 'zh2en' ? '回忆' : (STEP_LABELS[step] || step));
 const stepPrefix = (card, stage) => { const i = card.steps.indexOf(stage); return i >= 0 ? `第 ${i + 1} 步 · ` : ''; };
 const letterPattern = (word) => word.split('').map((ch, i, a) => (i === 0 || i === a.length - 1 ? ch : '·')).join('');
-const wordMetaHTML = (w) => `<div class="meta-line">${w.pos.length ? `<span class="tag pos">${esc(w.pos.join('/'))}</span>` : ''}${w.phonetic ? `<span class="tag">${esc(w.phonetic)}</span>` : ''}${Number.isFinite(w.freqRank) ? `<span class="tag">词频 #${esc(w.freqRank)}</span>` : ''}${(w.examTags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>`;
-const speakToolsHTML = () => '<div class="word-tools"><button class="speak-btn" type="button" data-action="speak-word" aria-label="播放单词发音"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M3 6.2h2.2L8.5 3.4v9.2L5.2 9.8H3z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M10.6 5.6a3 3 0 0 1 0 4.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg><span>发音</span></button><button class="block-word-btn" type="button" data-action="block-word" aria-label="不再出现这个词" title="不再出现这个词">别出现</button></div>';
+const wordMetaHTML = (w) => `<div class="meta-line">${w.pos.length ? `<span class="tag pos">${esc(w.pos.join('/'))}</span>` : ''}${w.phonetic && !pronunciationSenses(w).length ? `<span class="tag">${esc(w.phonetic)}</span>` : ''}${Number.isFinite(w.freqRank) ? `<span class="tag">词频 #${esc(w.freqRank)}</span>` : ''}${(w.examTags || []).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>`;
+function speakToolsHTML(word) {
+  const senses = pronunciationSenses(word);
+  const audio = senses.length ? '<span class="hint-line">这个词有不同读音，核对答案时可分开看。</span>'
+    : '<button class="speak-btn" type="button" data-action="speak-word" data-audio-replay="1" data-audio-name="单词发音" aria-label="播放单词发音"><span data-audio-label>▷ 发音</span></button>';
+  return '<div class="word-tools">' + audio + (!senses.length ? rateButtonHTML() : '') + '<button class="block-word-btn" type="button" data-action="block-word" aria-label="不再出现这个词" title="不再出现这个词">别出现</button></div>';
+}
+function pronunciationPanelHTML(word) {
+  const rows = pronunciationSenses(word);
+  if (!rows.length) return '';
+  const spelling = normalizeEnglish(word.word);
+  return `<details class="sense-panel"><summary>分义项发音 · 美音</summary><div class="sense-rate">${rateButtonHTML()}</div><ul>${rows.map((row) =>
+    `<li><div class="sense-line"><b>${esc(row.label)}</b><span lang="en">${esc(row.ipa)}</span>
+    ${row.file ? `<button class="btn tiny ghost" type="button" data-sense-word="${esc(spelling)}" data-sense-id="${esc(row.id)}" data-audio-replay="1" data-audio-name="${esc(row.label)}" aria-label="播放${esc(row.label)}"><span data-audio-label>▷ 播放</span></button>` : '<span class="sense-unverified">录音待补</span>'}</div>
+    <p lang="en">${esc(row.cloze.replace('___', spelling))}</p></li>`
+  ).join('')}</ul></details>`;
+}
+function handleSenseClick(target) {
+  const btn = target.closest('[data-sense-id]');
+  if (!btn) return false;
+  const row = pronunciationSenses(btn.dataset.senseWord).find((r) => r.id === btn.dataset.senseId);
+  if (!row?.file) return false;
+  const panel = btn.closest('details');
+  if (panel) panel.open = true;
+  runPlayback(btn, () => playSense(row, settings.listenRate)).then((r) => { if (!r.ok) reportVoiceFailure(r.reason,btn); });
+  return true;
+}
 
 /* ---------- 词根数据（教学层） ---------- */
 let rootData = (typeof ROOT_DATA !== 'undefined') ? ROOT_DATA : null;
@@ -2009,7 +2323,7 @@ function affixRowsHTML(w, opts) {
 
 function stageBarHTML(card) {
   const finished = card.result != null;
-  const stageOk = (s) => (s === 'guess' ? card.guessOk : s === 'recall' || s === 'listen' ? card.recallOk : true);
+  const stageOk = (s) => (s === 'guess' ? card.guessOk : s === 'recall' ? card.recallOk : true);
   const items = card.steps.map((s, i) => {
     const passed = finished || i < card.step, cls = passed ? 'done' : i === card.step ? 'active' : '';
     let mark = passed ? '✓' : i + 1, miss = false;
@@ -2033,29 +2347,27 @@ function guessHTML(card) {
   const w = card.word, isEn = card.dir === 'en2zh';
   ensureChoices(card);
   const stem = isEn
-    ? `<div class="word-display small">${wordDisplayHTML(w)}</div>${speakToolsHTML()}<p class="hint-line">${card.steps.includes('breakdown') ? '根据刚才的词缀拆解，猜一猜它的中文意思。' : '根据词形线索，猜一猜它的中文意思。'}</p>`
+    ? `<div class="word-display small">${wordDisplayHTML(w)}</div>${speakToolsHTML(w)}<p class="hint-line">${card.steps.includes('breakdown') ? '根据刚才的词缀拆解，猜一猜它的中文意思。' : '根据词形线索，猜一猜它的中文意思。'}</p>`
     : `<div class="meaning-list">${w.meanings.map((m, i) => `<div class="meaning-item"><span class="idx">${i + 1}</span><span>${esc(m)}</span></div>`).join('')}</div><p class="hint-line">根据释义、词性和字母提示，写出对应的英文单词。</p>`;
   const ans = card.method === 'choice'
-    ? `<div class="choice-list">${card.choices.map((opt, i) => `<button class="choice${card.selected === i ? ' selected' : ''}" type="button" data-choice="${i}"><span class="key">${i + 1}</span><span>${esc(opt.text)}</span></button>`).join('')}</div>`
+    ? `<div class="choice-list">${card.choices.map((opt, i) => `<button class="choice${card.selected === i ? ' selected' : ''}" type="button" data-choice="${i}" aria-pressed="${card.selected === i}"><span class="key">${i + 1}</span><span>${esc(opt.text)}</span></button>`).join('')}</div>`
     : `<input class="answer-input" id="guessInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${isEn ? '写下你的中文猜测，例如“不快乐的”' : '输入英文单词'}" value="${esc(card.guessTyped || '')}" />`;
   return `<div class="reveal-anim"><div class="prompt-label">${stepPrefix(card, 'guess')}${isEn ? '猜中文意思' : '写出英文单词'}</div>${stem}<div class="answer-box">${ans}</div><div class="action-row"><button class="btn primary" type="button" data-action="submit-guess">${card.method === 'choice' ? '提交选择' : '提交猜测'}</button><button class="btn ghost" type="button" data-action="skip-guess">不确定，直接看答案</button><span class="spacer"></span><span class="hint-line kbd-hint">${card.method === 'choice' ? '数字键 1-4 选择 · Enter 提交' : 'Enter 提交'}</span></div></div>`;
 }
 
 const verdictHTML = (kind, mark, text) => `<div class="verdict ${kind}" role="status" aria-live="polite"><span class="verdict-mark">${mark}</span><div>${text}</div></div>`;
-const revealBoxHTML = (w) => `<div class="reveal-box"><div class="word-display small">${wordDisplayHTML(w)}</div>${speakToolsHTML()}${wordMetaHTML(w)}<div class="meaning-list">${w.meanings.map((m, i) => `<div class="meaning-item"><span class="idx">${i + 1}</span><span>${esc(m)}</span></div>`).join('')}</div>${examplesHTML(w)}${affixRowsHTML(w)}</div>`;
+const revealBoxHTML = (w) => `<div class="reveal-box"><div class="word-display small">${wordDisplayHTML(w)}</div>${speakToolsHTML(w)}${wordMetaHTML(w)}<div class="meaning-list">${w.meanings.map((m, i) => `<div class="meaning-item"><span class="idx">${i + 1}</span><span>${esc(m)}</span></div>`).join('')}</div>${pronunciationPanelHTML(w)}${examplesHTML(w)}${affixRowsHTML(w)}</div>`;
 
 function revealHTML(card) {
   const w = card.word;
   let verdict;
-  if (card.dir === 'listen') verdict = card.recallOk ? verdictHTML('good', '✓', `听写正确：<strong>${esc(w.word)}</strong>。`) : verdictHTML('bad', '×', `这次没听对，正确拼写是 <strong>${esc(w.word)}</strong>。`);
-  else if (card.listenDemoted) verdict = verdictHTML('skip', '—', '听音拼写不可用，这题按普通拼写继续。<strong>下面是拆解与答案</strong>。');
-  else if (card.guessOk === null) verdict = verdictHTML('skip', '—', '你跳过了猜义。<strong>没关系</strong>，下面用拼写验证来确认记忆。');
+  if (card.guessOk === null) verdict = verdictHTML('skip', '—', '你跳过了猜义。<strong>没关系</strong>，下面用拼写验证来确认记忆。');
   else if (card.dir === 'zh2en' && card.guessGrade === 'close') verdict = verdictHTML('skip', '≈', `意思对了，拼写差一点：你写的是 <strong>${esc(card.guess)}</strong>，正确拼写 <strong>${esc(w.word)}</strong>。这次算难，拼写错误单独计数。`);
   else if (card.dir === 'zh2en' && card.guessGrade === 'synonym') verdict = verdictHTML('good', '✓', `同义也算对：<strong>${esc(card.guess)}</strong> 同样表示这个释义。这题的标准答案是 <strong>${esc(w.word)}</strong>。`);
   else if (card.guessOk) verdict = verdictHTML('good', '✓', `猜义命中：<strong>${esc(card.guess)}</strong>。${card.steps.includes('breakdown') ? '词缀推理方向是对的。' : ''}`);
   else verdict = verdictHTML('bad', '×', `你的猜测：<strong>${esc(card.guess || '（空）')}</strong>，和标准答案有差距。${card.steps.includes('breakdown') ? '对照下面的拆解再看一遍。' : '对照下面的答案和释义再看一遍。'}`);
-  const nextLabel = card.dir === 'listen' || !card.steps.includes('recall') ? '看结果 →' : (card.dir === 'en2zh' ? '开始拼写验证 →' : '再回忆一次 →');
-  return `<div class="reveal-anim"><div class="prompt-label">${stepPrefix(card, 'reveal')}${card.dir === 'listen' ? '核对拼写' : '核对答案'}</div>${verdict}${revealBoxHTML(w)}<div class="action-row"><button class="btn primary" type="button" data-action="next-stage">${nextLabel}</button><span class="spacer"></span><span class="hint-line kbd-hint">Enter 继续</span></div></div>`;
+  const nextLabel = !card.steps.includes('recall') ? '看结果 →' : (card.dir === 'en2zh' ? '开始拼写验证 →' : '再回忆一次 →');
+  return `<div class="reveal-anim"><div class="prompt-label">${stepPrefix(card, 'reveal')}核对答案</div>${verdict}${revealBoxHTML(w)}<div class="action-row"><button class="btn primary" type="button" data-action="next-stage">${nextLabel}</button><span class="spacer"></span><span class="hint-line kbd-hint">Enter 继续</span></div></div>`;
 }
 
 function recallHTML(card) {
@@ -2063,24 +2375,21 @@ function recallHTML(card) {
   return `<div class="reveal-anim"><div class="prompt-label">${stepPrefix(card, 'recall')}${card.dir === 'zh2en' ? '回忆验证' : '拼写验证'}</div><p class="recall-hint">${card.dir === 'zh2en' ? '再写一次这个英文单词，确认不是刚刚照着抄。' : '不看上面的答案，把英文单词完整拼出来。'}</p><div class="meaning-list"><div class="meaning-item"><span class="idx">释义</span><span>${esc(w.meanings.join('；'))}</span></div><div class="meaning-item"><span class="idx">提示</span><span class="letter-hint">${esc(letterPattern(w.word))}</span></div></div><input class="answer-input" id="recallInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入英文单词" value="${esc(card.recallTyped || '')}" /><div class="action-row"><button class="btn primary" type="button" data-action="submit-recall">提交拼写</button><button class="btn ghost" type="button" data-action="give-up">想不起来，看答案</button><span class="spacer"></span><span class="hint-line kbd-hint">Enter 提交</span></div></div>`;
 }
 
-function listenHTML(card) {
-  const w = card.word, rate = settings.listenRate === 0.8 ? 0.8 : 1;
-  const fallback = !card.listenFailed ? '' : w.phonetic
-    ? `<div class="listen-fallback"><span class="listen-fb-label">发音不可用 · 看音标拼写</span><span class="phon">${esc(w.phonetic)}</span></div>`
-    : `<div class="listen-fallback"><span class="listen-fb-label">发音不可用 · 字母提示</span><span class="letter-hint">${esc(letterPattern(w.word))}</span><span class="hint">${esc(w.word.length)} 个字母</span></div>`;
-  return `<div class="reveal-anim"><div class="prompt-label">第 1 步 · 听音拼写</div><div class="listen-player"><button class="listen-play" type="button" data-action="play-audio" aria-label="播放单词发音"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"></path><path d="M17 9a4 4 0 0 1 0 6M19.5 6.5a8 8 0 0 1 0 11"></path></svg><span>${card.audioPlayed ? '再听一遍' : '播放发音'}</span></button><div class="seg small listen-rate" role="group" aria-label="播放语速"><button type="button" data-rate="0.8" class="${rate === 0.8 ? 'active' : ''}">0.8×</button><button type="button" data-rate="1" class="${rate === 1 ? 'active' : ''}">1.0×</button></div></div><p class="recall-hint">只听发音，把单词完整拼出来。这里不显示原词拼写。</p>${fallback}<input class="answer-input" id="recallInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入你听到的单词" value="${esc(card.recallTyped || '')}" /><div class="action-row listen-actions"><button class="btn primary" type="button" data-action="submit-recall">提交拼写</button><button class="btn ghost" type="button" data-action="give-up">想不起来，看答案</button><span class="spacer"></span><button class="btn tiny ghost" type="button" data-action="listen-to-recall">改看释义拼写</button></div></div>`;
-}
 
 function resultHTML(card) {
   const w = card.word, rec = card.record, ok = card.result;
-  const verdict = !ok
-    ? verdictHTML('bad', '×', `这次没${card.dir === 'listen' ? '听对' : (card.steps.includes('recall') ? '拼对' : '答对')}。正确答案是 <strong>${esc(w.word)}</strong>，已自动加入错题本。`)
+  const verdict = card.corrected
+    ? verdictHTML('skip', '↻', '首答没记住，核对答案后已拼对。')
+    : ok && card.recallOk === false
+    ? verdictHTML('skip', '≈', '首答正确，但拼写还需再练。')
+    : !ok
+    ? verdictHTML('bad', '×', `这次没${card.steps.includes('recall') ? '拼对' : '答对'}。正确答案是 <strong>${esc(w.word)}</strong>${session.scheduled === false ? '。' : '，已加入错题本。'}`)
     : card.recallGrade === 'close'
       ? verdictHTML('skip', '≈', `意思对了，拼写差一点：你写的是 <strong>${esc(card.recallTyped || '')}</strong>，正确拼写 <strong>${esc(w.word)}</strong>。这次算难，拼写错误单独计数。`)
       : card.recallGrade === 'synonym'
         ? verdictHTML('good', '✓', `同义也算对：<strong>${esc(card.recallTyped || '')}</strong> 同样表示这个释义。这题的标准答案是 <strong>${esc(w.word)}</strong>，记不错。`)
-        : verdictHTML('good', '✓', `${card.dir === 'listen' ? '听写正确' : (card.steps.includes('recall') ? '拼写正确' : '答对了')}，本题记为 <strong>${card.rating === 2 ? (card.spellClose ? '困难（拼写差一点，按困难记）' : '困难（答得太快，按困难记）') : '不错'}</strong>。`);
-  return `<div class="reveal-anim">${verdict}${revealBoxHTML(w)}<p class="hint-line">下次复习：<b>${rec ? esc(dueText(rec.due)) : '—'}</b> · 稳定度 ${rec ? esc((rec.stability || 0).toFixed(1)) : '0'} 天 · 难度 ${rec ? esc((rec.difficulty || 0).toFixed(1)) : '—'}</p><div class="action-row"><button class="btn primary" type="button" data-action="next-card">${session.index + 1 >= session.total ? '完成本轮' : '下一题'}</button><span class="spacer"></span><span class="hint-line kbd-hint">Enter 继续</span></div></div>`;
+        : verdictHTML('good', '✓', `${card.steps.includes('recall') ? '拼写正确' : '答对了'}，本题记为 <strong>${card.rating === 2 ? ('困难（拼写需再练）') : '不错'}</strong>。`);
+  return `<div class="reveal-anim">${verdict}${revealBoxHTML(w)}${rec ? `<p class="hint-line">下次复习：<b>${esc(dueText(rec.due))}</b></p>` : '<p class="hint-line">额外练习，不改变复习时间</p>'}<div class="action-row"><button class="btn primary" type="button" data-action="next-card">${session.index + 1 >= session.total ? '完成本轮' : '下一题'}</button><span class="spacer"></span><span class="hint-line kbd-hint">Enter 继续</span></div></div>`;
 }
 
 function sessionFilterTags() {
@@ -2101,11 +2410,18 @@ function sessionFilterTags() {
     const r = rootData && rootData.roots ? rootData.roots[session.drillRoot] : null;
     return r ? `<span class="sf-tag root">词根 ${esc(r.form)} · ${esc(r.zh)}</span><span class="sf-sep">｜</span><span class="sf-plain">同族词成组</span>` : '<span class="sf-plain">词根专项</span>';
   }
-  return `<span class="sf-plain">${{ review: '今日复习计划', library: '全库随机', wrong: '错题重练', sceneReview: '场景复习', list: '粘贴词表' }[session.source] || '单题重练'}</span>`;
+  return `<span class="sf-plain">${{ review: '今日复习计划', library: '额外练习', wrong: '错题重练', sceneReview: '场景复习', list: '粘贴词表' }[session.source] || '单题重练'}</span>`;
+}
+
+function updateProgress(total, finished, label) {
+  const bar = $('sessionProgress');
+  if (!bar) return;
+  bar.setAttribute('aria-valuemax', Math.max(1,total));
+  bar.setAttribute('aria-valuenow', Math.min(total,finished));
+  bar.setAttribute('aria-valuetext', label);
 }
 
 function renderSession() {
-  clearPlayingState();
   const onPractice = document.body.dataset.currentView === 'practice';
   const active = !!session && !sessionEditing && onPractice;
   document.body.classList.toggle('is-session', !!session && onPractice);
@@ -2121,109 +2437,78 @@ function renderSession() {
   $('sessionFilterCount').textContent = `${session.total} 词`;
   $('sessionFilterDir').textContent = directionLabel(session.direction);
   if ($('sessionDrillNote')) $('sessionDrillNote').hidden = session.source !== 'drill';
-  if (sessionEditing) return;
+  if (sessionEditing || !onPractice) return;
   if (session.finished || !currentCard()) { renderFinish(); return; }
+  $('quitBtn').hidden = false;
 
   const card = currentCard();
-  demoteListenSteps(card);
   if (cardStage(card) === 'guess' && !card.guessShownAt) card.guessShownAt = Date.now();
   const progress = session.total ? ((session.index + (card.result != null ? 1 : 0)) / session.total) * 100 : 0;
   $('progressBar').style.transform = `scaleX(${Math.min(1, progress / 100).toFixed(4)})`;
-  setCounter($('progressMeta'), `${session.index + 1} / ${session.total}`);
-  setCounter($('sessionStats'), `正确 ${session.correct} · 连对 ${session.streakNow}`);
+  setCounter($('progressMeta'), `第 ${session.index + 1} 个 / 共 ${session.total} 个`);
+  setCounter($('sessionStats'), `首答对 ${session.correct} 个`);
+  updateProgress(session.total, session.index + (card.result != null ? 1 : 0), `第 ${session.index + 1} 个，共 ${session.total} 个`);
   const stage = cardStage(card);
   const stageSeqKey = `${session.startedAt}:${session.index}:${stage}`;
-  if (stageSeqKey !== lastAudioKey) { lastAudioKey = stageSeqKey; stopSpeaking(); }
-  const renderers = { breakdown: breakdownHTML, clue: clueHTML, guess: guessHTML, reveal: revealHTML, recall: recallHTML, listen: listenHTML };
+  const entering = stageSeqKey !== lastAudioKey, body = $('sessionBody');
+  if (entering || (AUDIO.job && body.contains(AUDIO.job.btn))) stopSpeaking();
+  lastAudioKey = stageSeqKey;
+  body.dataset.stage = stage;
+  const renderers = { breakdown: breakdownHTML, clue: clueHTML, guess: guessHTML, reveal: revealHTML, recall: recallHTML };
   $('sessionBody').innerHTML = stageBarHTML(card)
-    + (card.audioGated && card.step === 0 ? `<p class="hint-line audio-gate-note">${esc(ENV.cardGatedNote || '这个词没有可播放的发音，本次用文字练习。')}</p>` : '')
     + (renderers[stage] || resultHTML)(card);
-  prefetchAudio(card.word.word);
-  if (stage === 'guess' || stage === 'recall' || stage === 'listen') {
+  if (!card.audioPrefetched && !pronunciationSenses(card.word).length) { card.audioPrefetched = true; prefetchAudio(card.word.word); }
+  if (stage === 'guess' || stage === 'recall') {
     const input = $(stage === 'guess' ? 'guessInput' : 'recallInput');
     if (input) {
       input.addEventListener('input', () => {
         if (!session || session.queue[session.index] !== card) return;
         if (stage === 'guess') card.guessTyped = input.value; else card.recallTyped = input.value;
       });
-      setTimeout(() => input.focus({ preventScroll: true }), 60);
     }
   }
-  if (stage === 'listen') applyListenEntry(card);
-}
-
-/* ---------- 听音拼写 ---------- */
-function applyListenEntry(card) {
-  if (!FEATURES.listenDictation || card.listenEntryDone) return;
-  card.listenEntryDone = true;
-  const s = session, key = audioKey(card.word.word);
-  if (!key || !hasPlayableAudio(card.word)) { handleListenFailure(card, 'no-file'); return; }
-  loadPlayableUrlWithTimeout(key, 5000).then((url) => {
-    if (!url && session === s && currentCard() === card && cardStage(card) === 'listen' && !card.audioPlayed) handleListenFailure(card, 'timeout');
-  });
-}
-
-function switchListenToRecall(card, note) {
-  const typed = $('recallInput');
-  if (typed) card.recallTyped = typed.value;
-  const i = card.steps.indexOf('listen');
-  if (i >= 0) card.steps[i] = 'recall';
-  card.listenFailed = true; card.listenFallback = 'recall';
-  renderSession(); restoreRecallFocus();
-  if (note) toast(note);
-}
-
-function handleListenFailure(card, reason) {
-  if (card.listenFailed && card.listenFallback) return;
-  const typed = $('recallInput');
-  if (typed) card.recallTyped = typed.value;
-  const note = reason === 'timeout' ? '这个词的音频取不到或超时，已改为看词拼写' : reason === 'blocked' ? '发音被浏览器拦截，已改为看音标拼写' : '这个词的音频不可用，已改为看词拼写';
-  if (card.word.phonetic) { card.listenFailed = true; card.listenFallback = 'phonetic'; renderSession(); restoreRecallFocus(); }
-  else switchListenToRecall(card);
-  toast(note);
-}
-
-function restoreRecallFocus() {
-  const inp = $('recallInput');
-  if (!inp) return;
-  try { inp.focus(); const n = inp.value.length; inp.setSelectionRange(n, n); } catch (e) {}
-}
-
-async function playListenAudio(card) {
-  if (!session || currentCard() !== card || cardStage(card) !== 'listen') return;
-  const s = session;
-  card.audioPlayed = true;
-  unlockAudio();
-  const res = await playAudioFile(card.word.word, settings.listenRate);
-  if (session !== s || currentCard() !== card || cardStage(card) !== 'listen') return;
-  if (res.ok) {
-    if (card.listenFailed) { card.listenFailed = false; card.listenFallback = ''; renderSession(); }
-    else { const label = document.querySelector('[data-action="play-audio"] span'); if (label) label.textContent = '再听一遍'; }
-    return;
+  if (entering) {
+    const narrow = window.matchMedia?.('(max-width: 640px)').matches;
+    const selected = stage === 'guess' || stage === 'recall'
+      ? (narrow ? '[data-choice], .prompt-label' : '.answer-input, [data-choice]')
+      : stage === 'result' ? '[data-action="next-card"]' : '[data-action="next-stage"]';
+    const target = body.querySelector(selected);
+    if (target) {
+      if (target.classList.contains('prompt-label')) target.tabIndex = -1;
+      requestAnimationFrame(() => { if (target.isConnected && currentCard() === card && cardStage(card) === stage) target.focus({ preventScroll:true }); });
+    }
   }
-  if (res.reason === 'decode' && ENV.onListenDecodeFail) ENV.onListenDecodeFail(audioKey(card.word.word));
-  handleListenFailure(card, res.reason);
 }
 
 function renderFinish() {
-  const s = session, rate = s.answered ? percent(s.correct, s.answered) : 0, mins = Math.max(1, Math.round((Date.now() - s.startedAt) / 60000));
+  const s = session, body = $('sessionBody'), entering = body.dataset.stage !== 'finish';
+  body.dataset.stage = 'finish';
+  $('quitBtn').hidden = true;
   $('progressBar').style.transform = 'scaleX(1)';
-  setCounter($('progressMeta'), `${s.total} / ${s.total}`);
-  setCounter($('sessionStats'), `正确 ${s.correct} · 连对 ${s.streakNow}`);
-  const hasScenes = ENV.mode === 'plugin';
-  $('sessionBody').innerHTML = `
-    <div class="reveal-anim session-summary">
-      <div class="section-kicker">本轮完成</div>
-      <h3 class="summary-rate">正确率 ${rate}%</h3>
-      <p class="hint-line">${s.answered} 题 · ${s.correct} 题正确 · 用时约 ${mins} 分钟 · 最长连对 ${s.bestStreak}</p>
-      <div class="meaning-list summary-next">
-        <div class="meaning-item"><span class="idx">到期</span><span>${todaySnapshot().due} 个词</span></div>
-        <div class="meaning-item"><span class="idx">错题</span><span>${wrongBook.filter((x) => !isHiddenWord(x.word)).length} 个词在错题本</span></div>
-      </div>
-      ${hasScenes ? '' : '<div class="action-row summary-actions"><button class="btn primary" type="button" data-action="restart">再来一轮</button><button class="btn" type="button" data-action="go-wrong">去错题本</button><button class="btn ghost" type="button" data-action="close-session">返回</button></div>'}
+  setCounter($('progressMeta'), `本轮 ${s.total} 个词`);
+  setCounter($('sessionStats'), '已结束');
+  updateProgress(s.total, s.total, '本轮结束');
+  const hasScenes = ENV.mode === 'plugin' && s.scheduled !== false && s.answered > 0;
+  const today = todaySnapshot(), isDaily = s.source === 'review';
+  const remaining = isDaily ? buildQueue('review', 'all', false).length : 0;
+  const mistakes = visibleMistakes().length, done = isDaily && !remaining;
+  const heading = done ? '今日计划已完成' : '本轮练习结束';
+  const outcome = s.answered ? `首答正确 ${s.correct} / ${s.answered} 个` : '这轮没有计分';
+  const note = s.scheduled === false ? '额外练习不改变复习时间。'
+    : done ? '现在没有到期词或计划内的新词，可以休息了。'
+    : isDaily ? (today.due ? `还有 ${today.due} 个词已到期，可以分一轮慢慢练。` : '到期词已练完，还可以学下一小组新词。')
+    : '已为答过的词安排下次复习。';
+  body.innerHTML = `<section class="reveal-anim session-summary">
+    <h2 class="summary-title" tabindex="-1">${heading}</h2>
+    <p class="summary-score">${outcome}</p><p class="hint-line summary-note">${note}</p>
+    <div class="action-row summary-actions">
+      <button class="btn primary" type="button" data-action="close-session">${done ? '休息一下' : '回到练习'}</button>
+      ${!isDaily || remaining ? '<button class="btn" type="button" data-action="restart">再练一轮</button>' : ''}
+      ${mistakes ? `<button class="btn ghost" type="button" data-action="go-wrong">看错题（${mistakes}）</button>` : ''}
     </div>
-    ${hasScenes ? '<div class="scene-mount" id="sceneMount"></div><div class="action-row summary-actions summary-secondary"><button class="btn ghost" type="button" data-action="restart">再来一轮</button><button class="btn ghost" type="button" data-action="go-wrong">去错题本</button><button class="btn ghost" type="button" data-action="close-session">返回</button></div>' : ''}`;
-  if (ENV.onRenderFinish) ENV.onRenderFinish(s);
+    </section>${hasScenes ? '<div class="scene-mount" id="sceneMount"></div>' : ''}`;
+  if (hasScenes && ENV.onRenderFinish) ENV.onRenderFinish(s);
+  if (entering) body.querySelector('.summary-title').focus({ preventScroll:true });
 }
 
 /* ---------- 训练动作与评分 ---------- */
@@ -2349,29 +2634,27 @@ function gradeEnglish(word, input) {
   return { level: 'wrong' };
 }
 
+
 function startSession(source, countOverride, opts) {
   const o = opts || {};
   const count = countOverride || (source === 'review' || source === 'filter' || source === 'drill' ? 'all' : settings.count);
-  const words = buildQueue(source, count, settings.shuffle, o.drillRoot, o.reviewWords);
+  const words = o.words || buildQueue(source, count, settings.shuffle, o.drillRoot, o.reviewWords);
   if (!words.length) {
     toast({ review: '今天没有到期词，也没有可学的新词了', wrong: '错题本还是空的', drill: '这个词根暂时没有可用词，换一个词根或去全库', sceneReview: '这批复习词已经练完了', list: '粘贴的词表是空的' }[source] || '当前筛选没有匹配的词');
     return;
   }
   const replacing = !!session;
   stopSpeaking(); lastAudioKey = '';
-  const wantListen = settings.direction === 'listen' && settings.includeSpell !== false;
-  const listenable = wantListen && words.some(hasPlayableAudio);
-  if (settings.direction === 'listen' && settings.includeSpell === false) toast('已关闭拼写：听音拼写改为英译中');
-  else if (wantListen && !listenable) toast(ENV.listenDisabledToast || '当前队列没有可播放的离线发音，已改为英译中');
   session = {
     source, drillRoot: o.drillRoot || '', reviewWords: Array.isArray(o.reviewWords) ? o.reviewWords : null,
-    countMode: count, direction: listenable ? 'listen' : (settings.direction === 'listen' ? 'en2zh' : settings.direction),
+    countMode: count, scheduled: source !== 'library' && o.schedule !== false, direction: settings.direction === 'zh2en' ? 'zh2en' : 'en2zh',
     filtersSnapshot: snapshotFilters(), queue: words.map(makeCard), index: 0, total: words.length,
     correct: 0, answered: 0, streakNow: 0, bestStreak: 0, startedAt: Date.now(), finished: false
   };
   sessionEditing = false;
-  track('practice_start', { source, total: words.length, direction: settings.direction, method: settings.answerType, replaced: replacing });
-  renderSession(); showView('practice');
+  track('practice_start', { source, total: words.length, direction: session.direction, method: settings.answerType, replaced: replacing,
+    ...(count === 'single' ? { countMode: count, word: words[0].word } : {}) });
+  showView('practice');
   if (replacing) toast(`已换成新的队列：${words.length} 词`);
 }
 
@@ -2384,7 +2667,7 @@ function startFromPicker() {
 
 function openPickerForSession() {
   if (!session) { showView('practice'); return; }
-  stopSpeaking(); sessionEditing = true; renderPractice(); renderSession(); showView('practice');
+  stopSpeaking(); sessionEditing = true; showView('practice');
   if ($('filterModal')) { filterModalSnapshot = snapshotFilters(); $('filterModal').hidden = false; }
   setTimeout(() => { if ($('pickerSheet')) $('pickerSheet').scrollIntoView({ behavior: motionReduced() ? 'auto' : 'smooth', block: 'start' }); }, 60);
 }
@@ -2395,7 +2678,7 @@ function advanceStage() {
   if (!card) return;
   const stage = cardStage(card);
   if (card.result != null && stage !== 'reveal') return;
-  if (stage === 'reveal' && card.result == null && !card.steps.includes('recall') && !card.steps.includes('listen')) {
+  if (stage === 'reveal' && card.result == null && !card.steps.includes('recall')) {
     finishCard(card, card.guessOk === true, { grade: card.guessGrade || '' }); return;
   }
   card.step = Math.min(card.steps.length, card.step + 1);
@@ -2408,8 +2691,13 @@ function selectChoice(index) {
   const card = currentCard();
   if (!card || cardStage(card) !== 'guess') return;
   ensureChoices(card);
+  if (!card.choices[index]) return;
   card.selected = index;
-  renderSession();
+  $('sessionBody').querySelectorAll('[data-choice]').forEach((btn) => {
+    const selected = Number(btn.dataset.choice) === index;
+    btn.classList.toggle('selected', selected);
+    btn.setAttribute('aria-pressed', String(selected));
+  });
 }
 
 function submitGuess() {
@@ -2446,21 +2734,21 @@ function skipGuess() {
 
 function submitRecall() {
   const card = currentCard(), stage = card ? cardStage(card) : '';
-  if (!card || (stage !== 'recall' && stage !== 'listen')) return;
+  if (!card || stage !== 'recall') return;
   const input = $('recallInput');
   const value = (input ? input.value.trim() : '') || String(card.recallTyped || '').trim();
   if (!value) { toast('先拼一下，或点“想不起来”'); return; }
   const g = gradeEnglish(card.word, value);
   card.recallOk = g.level !== 'wrong'; card.recallGrade = g.level; card.recallSynonym = g.match || ''; card.recallTyped = value;
   stopSpeaking();
-  finishCard(card, g.level !== 'wrong', { stayReveal: stage === 'listen', grade: g.level });
+  finishCard(card, g.level !== 'wrong', { grade: g.level });
 }
 
 function giveUp() {
   const card = currentCard(), stage = card ? cardStage(card) : '';
-  if (!card || (stage !== 'recall' && stage !== 'listen')) return;
+  if (!card || stage !== 'recall') return;
   stopSpeaking(); card.recallOk = false;
-  finishCard(card, false, { stayReveal: stage === 'listen' });
+  finishCard(card, false);
 }
 
 function addWrong(word) {
@@ -2482,32 +2770,48 @@ function hapticFeedback(ok) {
   try { if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') navigator.vibrate(ok ? 12 : [30, 40, 30]); } catch (e) {}
 }
 
+// A correct answer after seeing the answer is a correction, not new evidence of recall.
+function reviewOutcome(card, correct, grade) {
+  const hasGuess = card.steps.includes('guess');
+  const close = grade === 'close' || card.guessGrade === 'close';
+  const firstCorrect = hasGuess ? card.guessOk === true && card.guessGrade !== 'close' : !!correct && !close;
+  const corrected = hasGuess && !firstCorrect && !!correct && grade === 'exact' && card.steps.includes('recall');
+  const rating = firstCorrect ? (correct && !close ? 3 : 2) : (hasGuess && card.guessGrade === 'close' ? 2 : 1);
+  return { rating, firstCorrect, corrected, close };
+}
+
 function finishCard(card, correct, opts) {
-  const o = opts || {}, now = Date.now(), key = card.word.lower, existing = srsMap[key], base = existing || FSRS.empty(key);
-  const close = o.grade === 'close' || card.guessGrade === 'close';
-  const rating = !correct ? 1 : ((card.method === 'choice' && card.guessMs > 0 && card.guessMs < 800) || close ? 2 : 3);
-  const rec = FSRS.schedule(base, rating, now);
-  const isDrill = session && session.source === 'drill';
-  if (isDrill && !existing) rec.fromDrill = true;
-  if (rec.history && rec.history.length) { rec.history[rec.history.length - 1].ms = card.guessMs || 0; rec.history[rec.history.length - 1].correct = correct; }
-  srsMap[key] = rec;
-  saveSrs(rec).catch(() => false);
-  const d = todayRec();
-  if (isDrill) d.drills = (d.drills || 0) + 1; else d.reviews = (d.reviews || 0) + 1;
-  d.answers = (d.answers || 0) + 1; if (correct) d.correct = (d.correct || 0) + 1;
-  if (!existing && !isDrill) d.newWords = (d.newWords || 0) + 1;
-  stats.answered = (stats.answered || 0) + 1; if (correct) stats.correct = (stats.correct || 0) + 1;
-  if (close) { d.spellErrors = (d.spellErrors || 0) + 1; stats.spellErrors = (stats.spellErrors || 0) + 1; }
-  saveStats(); saveKV('daily', daily);
-  if (correct) removeWrong(key); else addWrong(card.word);
-  d.wrongTotal = wrongBook.length;
+  const o = opts || {}, now = Date.now(), key = card.word.lower, existing = srsMap[key];
+  const { rating, firstCorrect, corrected, close } = reviewOutcome(card, correct, o.grade);
+  const persist = session.scheduled !== false;
+  let rec = null;
+  if (persist) {
+    rec = FSRS.schedule(existing || FSRS.empty(key), rating, now);
+    const isDrill = session.source === 'drill';
+    if (isDrill && !existing) rec.fromDrill = true;
+    if (rec.history?.length) {
+      const row = rec.history[rec.history.length - 1];
+      row.ms = card.guessMs || 0; row.correct = firstCorrect; row.corrected = corrected;
+    }
+    srsMap[key] = rec;
+    saveSrs(rec).catch(() => false);
+    const d = todayRec();
+    if (isDrill) d.drills = (d.drills || 0) + 1; else d.reviews = (d.reviews || 0) + 1;
+    d.answers = (d.answers || 0) + 1; if (firstCorrect) d.correct = (d.correct || 0) + 1;
+    if (!existing && !isDrill) d.newWords = (d.newWords || 0) + 1;
+    stats.answered = (stats.answered || 0) + 1; if (firstCorrect) stats.correct = (stats.correct || 0) + 1;
+    if (close) { d.spellErrors = (d.spellErrors || 0) + 1; stats.spellErrors = (stats.spellErrors || 0) + 1; }
+    saveStats();
+    if (rating === 3) removeWrong(key); else addWrong(card.word);
+    d.wrongTotal = wrongBook.length;
+    track('review_complete', { word: card.word.word, correct: firstCorrect, corrected, grade: o.grade || '', rating, ms: card.guessMs || 0, interval: rec.interval, state: rec.state });
+  }
   session.answered += 1;
-  if (correct) { session.correct += 1; session.streakNow += 1; session.bestStreak = Math.max(session.bestStreak, session.streakNow); }
+  if (firstCorrect) { session.correct += 1; session.streakNow += 1; session.bestStreak = Math.max(session.bestStreak, session.streakNow); }
   else session.streakNow = 0;
-  card.rating = rating; card.spellClose = close; card.record = rec; card.result = correct; card.recallOk = correct; card.step = card.steps.length;
-  track('review_complete', { word: card.word.word, correct, grade: o.grade || '', rating, ms: card.guessMs || 0, interval: rec.interval, state: rec.state });
-  if (o.stayReveal) { const i = card.steps.indexOf('reveal'); if (i >= 0) card.step = i; }
-  renderSession(); renderHeaderStats();
+  card.rating = rating; card.spellClose = close; card.record = rec; card.result = firstCorrect; card.corrected = corrected;
+  card.recallOk = correct; card.step = card.steps.length;
+  renderSession();
 }
 
 function nextCard() {
@@ -2517,10 +2821,10 @@ function nextCard() {
   if (session.index >= session.queue.length) {
     session.finished = true;
     track('session_complete', { source: session.source, total: session.total, correct: session.correct, answered: session.answered, ms: Date.now() - session.startedAt });
-    renderFinish(); renderPractice(); renderStats();
+    renderFinish();
     return;
   }
-  renderSession(); renderPractice();
+  renderSession();
 }
 
 function blockCurrentWord() {
@@ -2536,7 +2840,7 @@ function blockCurrentWord() {
   });
   session.queue = kept; session.total = kept.length; session.index = Math.max(0, idx - removedBefore); sessionEditing = false; card.blocked = true;
   if (!kept.length || session.index >= kept.length) session.finished = true;
-  renderSession(); renderPractice();
+  renderSession();
   const before = wrongBook.length;
   wrongBook = wrongBook.filter((x) => String(x.word || '').toLowerCase() !== lower);
   if (wrongBook.length !== before) { saveWrong(); renderWrong(); }
@@ -2556,24 +2860,28 @@ function restartSession() {
     if (!w || isHiddenWord(w)) { toast('这个词已不在练习范围里，不再重练'); return; }
     startSessionForWord(w); return;
   }
-  const { source, countMode, drillRoot, reviewWords } = session;
+  const { source, countMode, drillRoot, reviewWords, scheduled } = session;
   stopSpeaking(); session = null;
-  startSession(source, countMode, { drillRoot, reviewWords });
+  if (source === 'review' && !buildQueue('review', 'all', false).length) { renderAll(); showView('practice'); return; }
+  startSession(source, countMode, { drillRoot, reviewWords, schedule: scheduled });
 }
 
 function closeSession() {
-  if (session && !session.finished) track('practice_abandon', { at: session.index + 1, total: session.total, answered: session.answered });
+  const abandoned = session && !session.finished;
+  if (abandoned) track('practice_abandon', { at: session.index + 1, total: session.total, answered: session.answered });
   stopSpeaking(); session = null; sessionEditing = false; lastAudioKey = '';
-  renderAll(); showView('practice'); toast('已结束本轮');
+  renderAll(); showView('practice');
+  const start = $('startPickerBtn');
+  const target = start && !start.disabled && !start.hidden ? start : $('dailyTitle');
+  target?.focus({ preventScroll:true });
+  if (abandoned) toast('已结束本轮，已答的进度保留');
 }
-
-function renderHeaderStats() { renderPractice(); renderStats(); renderWrong(); renderLibrary(); }
 
 /* ---------- 视图切换 ---------- */
 const VIEWS = ['practice', 'library', 'data'];
 function showView(name, opts = {}) {
   if (!VIEWS.includes(name)) name = 'practice';
-  clearPlayingState();
+  stopSpeaking();
   document.body.dataset.currentView = name;
   document.body.classList.toggle('is-session', !!session && name === 'practice');
   document.querySelectorAll('.view').forEach((v) => { v.hidden = v.dataset.view !== name; });
@@ -2583,7 +2891,12 @@ function showView(name, opts = {}) {
     if (on) btn.setAttribute('aria-current', 'page'); else btn.removeAttribute('aria-current');
   });
   if (opts.scroll !== false) window.scrollTo({ top: 0, behavior: motionReduced() ? 'auto' : 'smooth' });
-  if (name === 'practice') { renderSession(); if (ENV.onPracticeView) ENV.onPracticeView(); }
+  if (name === 'practice') {
+    if (!session || sessionEditing) renderPractice();
+    renderSession();
+    if (ENV.onPracticeView) ENV.onPracticeView();
+  } else if (name === 'library') renderLibrary();
+  else { renderWrong(); renderStats(); }
 }
 
 /* ---------- 提示 / 导入 / 词条管理 ---------- */
@@ -2715,22 +3028,26 @@ const clearImportMessages = () => { $('importErrors').innerHTML = ''; $('importR
 const audioCoverageLine = (words) => (ENV.audioCoverageLine ? ENV.audioCoverageLine(words) : Promise.resolve(''));
 
 async function mergeImported(list, format) {
-  let added = 0, replaced = 0, invalid = 0, hidden = 0, failed = 0;
-  const seen = new Set(), toPersist = [];
-  list.forEach((raw) => {
-    const w = makeWord(Object.assign({}, raw, { origin: 'user', source: format }), 'user');
-    if (!w || !w.meanings.length || seen.has(w.lower)) { invalid++; return; }
-    if (isHiddenWord(w)) { hidden++; return; }
-    seen.add(w.lower);
-    const idx = userWords.findIndex((x) => x.lower === w.lower);
-    w.createdAt = idx >= 0 ? userWords[idx].createdAt : Date.now();
-    w.updatedAt = Date.now();
-    if (idx >= 0) { userWords[idx] = w; replaced++; } else { userWords.push(w); added++; }
-    toPersist.push(w);
+  let added = 0, replaced = 0, invalid = 0, hidden = 0;
+  const changed = new Map();
+  await DB.writeScope(async (store) => {
+    const merged = new Map(userWords.map((w) => [w.lower, w]));
+    for (const raw of list) {
+      const w = makeWord({ ...raw, origin: 'user', source: format }, 'user');
+      if (!w || !w.meanings.length || changed.has(w.lower)) { invalid++; continue; }
+      if (isHiddenWord(w)) { hidden++; continue; }
+      const existing = merged.get(w.lower);
+      w.createdAt = existing ? existing.createdAt : Date.now();
+      w.updatedAt = Date.now();
+      if (existing) replaced++; else added++;
+      merged.set(w.lower, w);
+      changed.set(w.lower, w);
+    }
+    await store.putMany('userWords', [...changed.values()]);
+    userWords = [...merged.values()];
   });
-  for (const w of toPersist) { try { await DB.put('userWords', w); } catch (e) { failed++; } }
-  if (failed) toastSaveFail();
-  invalidateLib(); libLimit = Math.max(libLimit, CONFIG.pageSize); renderAll();
+  libLimit = Math.max(libLimit, CONFIG.pageSize);
+  renderAll();
   return { added, replaced, invalid, hidden };
 }
 
@@ -2775,7 +3092,7 @@ async function handleFile(file) {
     showImportOk(parts.join('，') + '。' + (cover ? ` ${cover}` : ''));
     track('import_success', { format: ext, added: merged.added, replaced: merged.replaced, errors: result.errors.length });
     toast(`导入完成，共 ${merged.added + merged.replaced} 条`);
-  } catch (e) { showImportErrors([`读取文件失败：${e.message}`]); track('import_fail', { format: ext, reason: 'exception' }); }
+  } catch (e) { showImportErrors([`未能完成导入，请检查格式或存储空间：${e.message}`]); track('import_fail', { format: ext, reason: 'exception' }); }
 }
 
 /* ---------- 纯单词表：粘贴 / TXT ---------- */
@@ -2877,7 +3194,10 @@ function parseTXTWords(text) {
 
 async function loadSampleLibrary() {
   clearImportMessages();
-  const merged = await mergeImported(SAMPLE_WORDS, 'sample'), cover = await audioCoverageLine(SAMPLE_WORDS);
+  let merged;
+  try { merged = await mergeImported(SAMPLE_WORDS, 'sample'); }
+  catch (e) { toastSaveFail([], e); return; }
+  const cover = await audioCoverageLine(SAMPLE_WORDS);
   showImportOk(`已载入示例词表 ${merged.added + merged.replaced} 条，可以直接去练习或筛选。${cover ? ` ${cover}` : ''}`);
   track('import_success', { format: 'sample', added: merged.added, replaced: merged.replaced });
   toast('示例词表已载入');
@@ -2915,24 +3235,38 @@ async function handleWordForm(event) {
     word, meanings, pos: $('fPos').value, prefixes: $('fPrefixes').value, suffixes: $('fSuffixes').value,
     origin: 'user', source: 'manual', createdAt: existing ? existing.createdAt : Date.now(), updatedAt: Date.now()
   }), 'user');
-  const idx = userWords.findIndex((x) => x.lower === obj.lower);
-  if (idx >= 0) userWords[idx] = obj; else userWords.push(obj);
-  let stored = true;
-  try { await DB.put('userWords', obj); } catch (e) { stored = false; toastSaveFail(); }
-  invalidateLib(); renderAll(); closeWordModal();
-  if (stored) toast(idx >= 0 ? '已更新词条' : '已新增词条');
+  await changeWordList(async (store) => {
+    await store.put('userWords', obj);
+    const idx = userWords.findIndex((x) => x.lower === obj.lower);
+    if (idx >= 0) userWords[idx] = obj; else userWords.push(obj);
+    closeWordModal();
+    return idx >= 0 ? '已更新词条' : '已新增词条';
+  });
+}
+async function changeWordList(change) {
+  let message;
+  try { message = await DB.writeScope(change); }
+  catch (e) { toastSaveFail([], e); return; }
+  renderAll();
+  toast(message);
 }
 async function deleteUserWord(word) {
   if (!window.confirm(`确定删除「${word}」吗？`)) return;
   const lower = word.toLowerCase();
-  await DB.del('userWords', lower);
-  userWords = userWords.filter((x) => x.lower !== lower);
-  invalidateLib(); renderAll(); toast('已删除');
+  return changeWordList(async (store) => {
+    await store.del('userWords', lower);
+    userWords = userWords.filter((x) => x.lower !== lower);
+    return '已删除';
+  });
 }
 async function clearUserWords() {
   if (!userWords.length) { toast('我的词库已经是空的'); return; }
   if (!window.confirm(`确定清空 ${userWords.length} 条自建词条吗？内置词库不受影响。`)) return;
-  await DB.clear('userWords'); userWords = []; invalidateLib(); renderAll(); toast('我的词库已清空');
+  return changeWordList(async (store) => {
+    await store.clear('userWords');
+    userWords = [];
+    return '我的词库已清空';
+  });
 }
 
 /* ---------- 设置与筛选 UI ---------- */
@@ -2954,14 +3288,12 @@ function syncSettingsUI() {
   [['#libModeSeg button', 'mode', settings.libMode], ['#directionSeg button', 'dir', settings.direction],
     ['#answerSeg button', 'answer', settings.answerType], ['#scopeSeg button', 'scope', pickerScope]]
     .forEach(([sel, attr, val]) => document.querySelectorAll(sel).forEach((b) => b.classList.toggle('active', b.dataset[attr] === val)));
-  const listen = settings.direction === 'listen';
-  document.querySelectorAll('#answerSeg button').forEach((b) => { b.disabled = listen; });
-  $('answerSeg').classList.toggle('is-disabled', listen);
-  $('countSelect').value = settings.count; $('dailyNewInput').value = settings.dailyNew; $('shuffleToggle').checked = !!settings.shuffle;
+  $('countSelect').value = settings.count; if ($('reviewBatchSelect')) $('reviewBatchSelect').value = settings.reviewBatch; $('dailyNewInput').value = settings.dailyNew; $('shuffleToggle').checked = !!settings.shuffle;
   if ($('hapticToggle')) $('hapticToggle').checked = settings.haptic !== false;
   if ($('includeSpellToggle')) $('includeSpellToggle').checked = settings.includeSpell !== false;
   if ($('showExamplesToggle')) $('showExamplesToggle').checked = !!settings.showExamples;
   if ($('pickerCount')) renderPickerState();
+  syncPronunciationRate();
 }
 function renderAll() { invalidateLib(); renderHeader(); renderPractice(); renderLibrary(); renderWrong(); renderStats(); renderSession(); buildFilterOptions(); syncPasteEntry(); }
 function clearAllFilters() { filters = { q: '', pos: '', letter: '', prefixes: new Set(), suffixes: new Set(), roots: new Set(), affixQ: '' }; libLimit = CONFIG.pageSize; syncQuickFilterUI(); renderAll(); }
@@ -2998,7 +3330,7 @@ async function loadRootContent(expectedVersion) {
   try {
     const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), 2500) : null;
-    const res = await fetch(`./content/roots.json?_=${Date.now()}`, { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+    const res = await fetch('./content/roots.json', { cache: 'no-cache', signal: ctrl ? ctrl.signal : undefined });
     if (timer) clearTimeout(timer);
     if (!res.ok) return false;
     const data = await res.json();
@@ -3011,7 +3343,7 @@ async function loadRootContent(expectedVersion) {
 async function refreshRemoteContent() {
   if (!/^http/i.test(location.protocol)) return;
   try {
-    const res = await fetch(`${CONFIG.contentUrl}?_=${Date.now()}`, { cache: 'no-store' });
+    const res = await fetch(CONFIG.contentUrl, { cache: 'no-cache' });
     if (!res.ok) return;
     const man = await res.json();
     if (!man) return;
@@ -3035,9 +3367,10 @@ async function refreshRemoteContent() {
     }
     if (!collected.length) return;
     const prevSource = contentInfo.source, prevVersion = contentInfo.version;
+    const fetchedAt = new Date().toISOString();
+    await DB.put('kv', { key: 'content', value: { version: man.version, fetchedAt, words: collected } });
     remoteWords = collected;
-    contentInfo = { version: man.version, source: 'remote', updatedAt: new Date().toISOString(), count: collected.length };
-    await DB.put('kv', { key: 'content', value: { version: man.version, fetchedAt: contentInfo.updatedAt, words: collected } });
+    contentInfo = { version: man.version, source: 'remote', updatedAt: fetchedAt, count: collected.length };
     invalidateLib(); renderAll(); track('content_update', { version: man.version, count: collected.length });
     if (prevSource === 'remote' && prevVersion !== man.version) toast(`词库已更新至内容版本 ${man.version}`);
   } catch (e) {}
@@ -3062,8 +3395,9 @@ function setupPWA() {
         if (w) w.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) showUpdateBar(); });
       });
       document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
-    }).catch(() => {});
-    $('offlineNote').textContent = '离线可用';
+    }).catch(() => { $('offlineNote').textContent = '离线缓存未启用'; });
+    $('offlineNote').textContent = '正在准备离线练习';
+    navigator.serviceWorker.ready?.then(() => { $('offlineNote').textContent = '离线可用'; });
   } else if (location.protocol === 'file:') $('offlineNote').textContent = '本地文件模式：可正常使用，离线安装需通过 http 访问';
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPrompt = e; $('installBtn').hidden = false; });
   $('installBtn').addEventListener('click', async () => {
@@ -3089,8 +3423,12 @@ function dismissOnboarding() { try { localStorage.setItem(ONBOARD_KEY, '1'); } c
 function showStorageNotice() {
   const el = $('storageNotice');
   if (!el) return;
-  el.hidden = DB.mode.current === 'idb';
-  if (!el.hidden) el.textContent = '本地数据库不可用，已临时改用浏览器存储；清理站点数据会丢失进度，建议到「进度」页导出备份。';
+  if (writerActive === false && writerNoticeShown) return;
+  const notes = [];
+  if (DB.mode.current !== 'idb') notes.push('本地数据库不可用，已临时改用浏览器存储；清理站点数据会丢失进度，建议到「进度」页导出备份。');
+  if (!hasStorageLocks()) notes.push('浏览器不支持跨窗口写入锁，请只保留一个窗口练习；多窗口同时写入无法保证安全。');
+  el.hidden = notes.length === 0;
+  el.textContent = notes.join(' ');
 }
 
 async function refreshPrivacyInfo() {
@@ -3123,15 +3461,18 @@ async function clearAllLocalData() {
   if (btn) { btn.disabled = true; btn.textContent = '正在清除…'; }
   try {
     clearTimeout(kvTimer);
-    for (const store of ['kv', 'userWords', 'srs', 'events']) await DB.clear(store);
-    Object.keys(pendingKV).forEach((k) => delete pendingKV[k]);
+    await DB.writeScope(async (storage) => {
+      await storage.commit({ userWords: { clear: true }, srs: { clear: true }, events: { clear: true }, kv: { clear: true } });
+    });
+    for (const key of Object.keys(pendingKV)) delete pendingKV[key];
     pendingSrs.clear();
+    // DSH may host other apps on this origin; only clear Word Desk's own keys.
+    releaseWriterLease();
     try {
-      const keys = [];
-      for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && (k.startsWith('wtp.') || k.startsWith('wd-'))) keys.push(k); }
-      keys.forEach((k) => localStorage.removeItem(k));
+      for (const store of ['userWords', 'srs', 'kv', 'events', 'anonId', 'generation']) localStorage.removeItem(LS_PREFIX + store);
+      for (const key of ['wd-theme', ONBOARD_KEY, FIRST_BACKUP_HINT_KEY]) localStorage.removeItem(key);
     } catch (e) {}
-    stopAudioFile(); AUDIO.els.clear();
+    stopSpeaking();
     if (ENV.clearMemoryAudio) ENV.clearMemoryAudio();
     if ('caches' in window) {
       const keys = await caches.keys();
@@ -3159,17 +3500,20 @@ function bindEvents() {
   };
   const flushDraft = () => { if (ENV.flushDraft) ENV.flushDraft(); };
 
-  window.addEventListener('blur', clearPlayingState);
-  window.addEventListener('pagehide', () => { flushDraft(); clearPlayingState(); flushKV().finally(releaseWriterLease); });
+  window.addEventListener('blur', stopSpeaking);
+  window.addEventListener('pagehide', () => { flushDraft(); stopSpeaking(); flushKV().finally(releaseWriterLease); });
   window.addEventListener('beforeunload', (e) => {
     const unsaved = Object.keys(pendingKV).length > 0 || pendingSrs.size > 0 || !!(ENV.hasUnsaved && ENV.hasUnsaved());
     if (!unsaved) return;
     e.preventDefault(); e.returnValue = '仍有内容未保存'; return e.returnValue;
   });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { flushDraft(); clearPlayingState(); stopSpeaking(); flushKV(); } });
-  document.addEventListener('pointercancel', clearPlayingState, true);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) { flushDraft(); stopSpeaking(); flushKV(); } });
 
   onClick('clearAudioCacheBtn', clearAudioCache);
+  on('pronunciationRate','change', e=>changePronunciationRate(e.target.value));
+  document.addEventListener('click', (e)=>{
+    if (e.target?.closest?.('[data-audio-rate]')) changePronunciationRate(settings.listenRate === 0.8 ? 1 : 0.8);
+  });
   onClick('unblockBtn', undoBlockedFromSettings);
   onClick('exportMarksBtn', exportMarks);
   onClick('blockedList', (e) => { const b = e.target.closest('[data-unblock]'); if (b) restoreBlockedWord(b.dataset.unblock); });
@@ -3191,15 +3535,15 @@ function bindEvents() {
   onClick('quitBtn', closeSession);
 
   onSeg('directionSeg', 'dir', (dir) => {
-    if (dir === 'listen' && settings.includeSpell === false) { toast('请先开启「练习含拼写」'); return; }
-    if (dir === 'listen' && !planHasPlayableAudio()) { toast('当前队列没有可播放的离线发音，听音拼写不可用'); return; }
+    if (dir !== 'en2zh' && dir !== 'zh2en') return;
     settings.direction = dir; saveSettings(); syncSettingsUI(); renderSession();
-    toast({ en2zh: '已切换为英译中：看词，选/写中文', zh2en: '已切换为中译英：看释义，写英文', listen: '已切换为听音拼写：只播发音，不显示原词' }[dir] || '已切换方向');
+    toast({ en2zh: '已切换为英译中：看词，选/写中文', zh2en: '已切换为中译英：看释义，写英文' }[dir] || '已切换方向');
   });
   onSeg('answerSeg', 'answer', (v) => { settings.answerType = v; saveSettings(); syncSettingsUI(); });
   onSeg('libModeSeg', 'mode', setLibMode);
 
   on('countSelect', 'change', (e) => { settings.count = e.target.value; saveSettings(); renderPickerState(); });
+  on('reviewBatchSelect', 'change', (e) => { settings.reviewBatch = Number(e.target.value) === 10 ? 10 : 5; saveSettings(); renderPickerState(); });
   on('dailyNewInput', 'change', (e) => {
     const n = Math.max(0, Math.min(DAILY_NEW_MAX, Math.round(Number(e.target.value) || 0)));
     settings.dailyNew = Number.isFinite(Number(e.target.value)) ? n : 10;
@@ -3209,8 +3553,7 @@ function bindEvents() {
   on('hapticToggle', 'change', (e) => { settings.haptic = !!e.target.checked; saveSettings(); });
   on('includeSpellToggle', 'change', (e) => {
     settings.includeSpell = !!e.target.checked;
-    if (!settings.includeSpell && settings.direction === 'listen') { settings.direction = 'en2zh'; toast('已关闭拼写：听音拼写回落为英译中'); }
-    saveSettings(); syncSettingsUI(); syncListenAvailability();
+    saveSettings(); syncSettingsUI();
   });
   on('showExamplesToggle', 'change', (e) => {
     settings.showExamples = !!e.target.checked; saveSettings();
@@ -3268,6 +3611,12 @@ function bindEvents() {
   });
   onClick('loadMoreBtn', () => { libLimit += CONFIG.pageSize; renderLibrary(); });
   onClick('libraryGrid', (e) => {
+    if (handleSenseClick(e.target)) return;
+    const speak = e.target.closest('[data-library-speak]');
+    if (speak) {
+      runPlayback(speak, () => speakWord(speak.dataset.librarySpeak,{rate:settings.listenRate,auto:true})).then(r=>{if(!r.ok) reportVoiceFailure(r.reason,speak);});
+      return;
+    }
     const emptyAct = e.target.closest('[data-empty-action]');
     if (emptyAct) {
       const a = emptyAct.dataset.emptyAction;
@@ -3287,7 +3636,7 @@ function bindEvents() {
     const rm = e.target.closest('[data-remove-wrong]');
     if (rm) { removeWrong(rm.dataset.removeWrong.toLowerCase()); renderWrong(); renderStats(); toast('已移出错题本'); }
   });
-  onClick('retryAllWrong', () => startSession('wrong', 'all'));
+  for (const id of ['retryAllWrong', 'quickWrongBtn']) onClick(id, () => startSession('wrong', 'all'));
   onClick('clearWrong', () => {
     if (!wrongBook.length) { toast('错题本已经是空的'); return; }
     wrongBook = []; saveWrong(); todayRec().wrongTotal = 0; saveKV('daily', daily); renderWrong(); renderStats(); toast('错题本已清空');
@@ -3368,20 +3717,11 @@ function bindEvents() {
     'next-stage': advanceStage, 'submit-guess': submitGuess, 'skip-guess': skipGuess,
     'submit-recall': submitRecall, 'give-up': giveUp, 'next-card': nextCard,
     'block-word': blockCurrentWord, restart: restartSession, 'close-session': closeSession,
-    'speak-word': (btn) => { const c = currentCard(); if (c) { setPlayingState(btn, 8000); speakWord(c.word.word).finally(clearPlayingState); } },
-    'play-audio': (btn) => { const c = currentCard(); if (c) { setPlayingState(btn, 8000); playListenAudio(c).finally(clearPlayingState); } },
-    'listen-to-recall': () => { const c = currentCard(); if (c) switchListenToRecall(c, '已改为看释义拼写'); },
+    'speak-word': (btn) => { const c = currentCard(); if (c) runPlayback(btn,()=>speakWord(c.word.word,{rate:settings.listenRate,auto:true})).then(r=>{if(!r.ok)reportVoiceFailure(r.reason,btn);}); },
     'go-wrong': () => { closeSession(); showView('data'); setTimeout(() => $('wrongCard').scrollIntoView({ behavior: motionReduced() ? 'auto' : 'smooth', block: 'start' }), 150); }
   };
   onClick('sessionBody', (e) => {
-    const rateBtn = e.target.closest('[data-rate]');
-    if (rateBtn) {
-      settings.listenRate = Number(rateBtn.dataset.rate) === 0.8 ? 0.8 : 1; saveSettings();
-      document.querySelectorAll('.listen-rate [data-rate]').forEach((b) => b.classList.toggle('active', Number(b.dataset.rate) === settings.listenRate));
-      const c = currentCard();
-      if (c) { const pb = document.querySelector('.listen-play'); if (pb) setPlayingState(pb, 8000); playListenAudio(c).finally(clearPlayingState); }
-      return;
-    }
+    if (handleSenseClick(e.target)) return;
     const choice = e.target.closest('[data-choice]');
     if (choice) return selectChoice(Number(choice.dataset.choice));
     const btn = e.target.closest('[data-action]');
@@ -3401,7 +3741,9 @@ function bindEvents() {
         if ($(id) && !$(id).hidden) { $(id).hidden = true; if (id === 'backupModal') pendingBackup = null; return; }
       }
     }
-    if (!session || e.isComposing) return;
+    if (!session || e.isComposing || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+    if ($('sessionSheet').hidden) return;
+    if (e.key === 'Enter' && e.target?.closest?.('button, a[href], summary, [role="button"]')) return;
     const modalOpen = ['settingsModal', 'wordModal', 'importModal', 'filterModal', 'pasteModal', 'backupModal', 'privacyModal'].some((id) => $(id) && !$(id).hidden);
     if (modalOpen && e.target && e.target.id !== 'guessInput' && e.target.id !== 'recallInput') return;
     const tag = e.target && e.target.tagName;
@@ -3412,7 +3754,7 @@ function bindEvents() {
       e.preventDefault();
       const st = cardStage(card);
       if (st === 'guess') submitGuess();
-      else if (st === 'recall' || st === 'listen') submitRecall();
+      else if (st === 'recall') submitRecall();
       else if (st === 'result') nextCard();
       else advanceStage();
     } else if (/^[1-4]$/.test(e.key) && cardStage(card) === 'guess' && card.method === 'choice') {
@@ -3433,29 +3775,13 @@ function startReviewSet(words) {
     if (w) { seen.add(key); list.push(w); }
   });
   if (!list.length) { toast('这些复习词暂时不在词库里'); return; }
-  stopSpeaking(); lastAudioKey = '';
-  session = {
-    source: 'sceneReview', reviewWords: list, countMode: 'all', direction: settings.direction,
-    filtersSnapshot: snapshotFilters(), queue: list.map(makeCard), index: 0, total: list.length,
-    correct: 0, answered: 0, streakNow: 0, bestStreak: 0, startedAt: Date.now(), finished: false
-  };
-  sessionEditing = false;
-  track('practice_start', { source: 'sceneReview', total: list.length, direction: settings.direction });
-  renderSession(); showView('practice');
+  startSession('sceneReview', 'all', { reviewWords: list });
 }
 
 function startSessionForWord(word) {
   if (isHiddenWord(String(word))) return;
   const w = findWord(String(word).toLowerCase()) || makeWord({ word, meanings: ['（词条已删除，仅保留错题记录）'] }, 'user');
-  if (!w) return;
-  stopSpeaking(); lastAudioKey = '';
-  session = {
-    source: 'wrong', countMode: 'single', direction: settings.direction === 'listen' && !hasPlayableAudio(w) ? 'en2zh' : settings.direction,
-    filtersSnapshot: snapshotFilters(), queue: [makeCard(w)], index: 0, total: 1,
-    correct: 0, answered: 0, streakNow: 0, bestStreak: 0, startedAt: Date.now(), finished: false
-  };
-  track('practice_start', { source: 'wrong', countMode: 'single', total: 1, direction: settings.direction, word: w.word });
-  sessionEditing = false; renderSession(); showView('practice');
+  if (w) startSession('wrong', 'single', { words: [w] });
 }
 
 /* ---------- 启动与主题 ---------- */
@@ -3513,12 +3839,11 @@ async function init() {
   renderAll();
   showView('practice', { scroll: false });
   maybeShowOnboarding();
-  if (ENV.loadIndex) ENV.loadIndex().then(() => { syncListenAvailability(); if (currentCard()) renderSession(); }).catch(() => null);
+  if (ENV.loadIndex) ENV.loadIndex().catch(() => null);
   if (settings.showExamples) loadExamplesContent().then(() => { if (settings.showExamples) renderAll(); }).catch(() => null);
   track('app_open', { db: DB.mode.current, version: CONFIG.version });
   setupPWA();
   refreshRemoteContent();
-  probeVoice().catch(() => null);
   if (new URLSearchParams(location.search).get('action') === 'review') setTimeout(() => startSession('review', 'all'), 250);
 
   const wtp = {
@@ -3529,10 +3854,9 @@ async function init() {
     get curatedWords() { return RAW_WORDS.slice(); }, resolvePasteList, parseTXTWords,
     get srsMap() { return srsMap; }, get wrongBook() { return wrongBook; }, get events() { return events; },
     get daily() { return daily; }, get contentInfo() { return contentInfo; }, get rootsInfo() { return rootsInfo; },
-    get rootData() { return rootData; }, get features() { return { listenDictation: FEATURES.listenDictation }; },
+    get rootData() { return rootData; },
     wordExamples, examplesHTML, EXAMPLE_BANK, rootEntry, drillRoots, startDrill, startSessionForWord,
-    get voice() { return { status: VOICE.status, voice: VOICE.voice ? VOICE.voice.name : '', unlocked: VOICE.unlocked, error: VOICE.lastError }; },
-    probeVoice, forceVoiceStatus(s) { VOICE.status = s; VOICE.forced = true; persistVoiceProbe(); }, speak: speakWord,
+    speak: speakWord, pronunciationSenses,
     startSession, parseCSVWords, parseJSONWords, renderSession, gradeEnglish, buildChoices,
     get sensitive() { return { loaded: SENSITIVE.loaded, count: SENSITIVE.words.size, removed: Array.from(SENSITIVE.removed) }; },
     isSensitiveWord, isDistractorSafe, isHiddenWord, isUnsafeMeaningText: isSubstringUnsafeMeaning, meaningsOverlap, spellingTooClose,

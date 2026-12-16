@@ -66,7 +66,7 @@
         <div class="picker-primary">
           <div class="picker-head">
             <div class="picker-title-block">
-              <h2 class="picker-title">选词，然后做中英互译</h2>
+              <h2 class="picker-title" id="dailyTitle" tabindex="-1">今天练一点</h2>
               <div class="plan-stats" id="planStats"></div>
             </div>
           </div>
@@ -80,15 +80,13 @@
                 <div class="seg small direction-seg" id="directionSeg" role="group" aria-label="练习方向">
                   <button type="button" data-dir="en2zh" class="active">英译中</button>
                   <button type="button" data-dir="zh2en">中译英</button>
-                  <button type="button" data-dir="listen">听音拼写</button>
                 </div>
-                <p class="hint-line direction-note" id="directionNote" hidden></p>
                 <div class="seg small" id="scopeSeg" role="group" aria-label="取词范围">
-                  <button type="button" data-scope="review" class="active">今日复习计划</button>
-                  <button type="button" data-scope="library">全库</button>
+                  <button type="button" data-scope="review" class="active">今日计划</button>
+                  <button type="button" data-scope="library">额外练习</button>
                 </div>
               </div>
-              <button class="btn primary lg" id="startPickerBtn" type="button">用这 0 个词开始练习</button>
+              <button class="btn primary lg" id="startPickerBtn" type="button" aria-describedby="pickerScopeNote">开始练习</button>
               <button class="btn ghost" id="cancelEditBtn" type="button" hidden>返回当前练习</button>
             </div>
           </div>
@@ -96,6 +94,7 @@
           <div class="picker-empty" id="pickerEmpty" hidden></div>
         </div>
         <div class="picker-entries">
+          <button class="picker-entry-btn" id="quickWrongBtn" type="button" hidden><span class="pe-title">重练错题</span><span class="pe-meta" id="quickWrongCount"></span></button>
           <button class="picker-entry-btn" id="filterOpenBtn" type="button"><span class="pe-title">分类筛选</span><span class="pe-meta" id="filterSummary"></span></button>
           <button class="picker-entry-btn" id="settingsOpenBtn" type="button"><span class="pe-title">练习设置</span></button>
         </div>
@@ -118,8 +117,8 @@
         <div class="session" id="sessionBox">
           <div class="session-top">
             <div class="progress-wrap">
-              <div class="progress"><i id="progressBar"></i></div>
-              <div class="progress-meta"><span id="progressMeta">1 / 12</span><span class="sep">·</span><span id="sessionStats">正确 0 · 连对 0</span></div>
+              <div class="progress" id="sessionProgress" role="progressbar" aria-label="本轮进度" aria-valuemin="0" aria-valuenow="0" aria-valuemax="1"><i id="progressBar" aria-hidden="true"></i></div>
+              <div class="progress-meta"><span id="progressMeta"></span><span class="sep" aria-hidden="true">·</span><span id="sessionStats"></span></div>
             </div>
             <button class="btn tiny ghost" id="quitBtn" type="button">结束本轮</button>
           </div>
@@ -138,6 +137,7 @@
               <button type="button" data-mode="builtin">仅内置</button>
               <button type="button" data-mode="user">仅我的</button>
             </div>
+            <button type="button" class="btn tiny ghost audio-rate-btn" data-audio-rate>原速 1×</button>
             <button class="btn tiny ghost" id="importBtn" type="button" title="导入 CSV / JSON 词表">导入</button>
             <button class="btn tiny" id="addWordBtn" type="button">+ 新增</button>
           </div>
@@ -259,11 +259,13 @@
       <div class="modal-head"><h3 id="settingsModalTitle">练习设置</h3><button class="modal-close" id="closeSettingsModal" type="button" aria-label="关闭">×</button></div>
       <div class="settings-grid">
         <div class="setup-field"><span class="field-label">猜义方式</span><div class="seg" id="answerSeg" role="group" aria-label="猜义方式"><button type="button" data-answer="choice" class="active">四选一</button><button type="button" data-answer="input">自己输入</button></div></div>
-        <label class="field"><span>题量（全库模式）</span><select id="countSelect" aria-label="题量"><option value="10">10 题</option><option value="20">20 题</option><option value="all">全部</option></select></label>
+        <label class="field"><span>今日每轮</span><select id="reviewBatchSelect" aria-label="今日每轮题量"><option value="5">5 词</option><option value="10">10 词</option></select></label>
+        <label class="field"><span>额外练习题量</span><select id="countSelect" aria-label="题量"><option value="10">10 题</option><option value="20">20 题</option><option value="all">全部</option></select></label>
         <label class="field"><span>每日新词上限</span><input type="number" id="dailyNewInput" min="0" max="15" step="1" inputmode="numeric" aria-label="每日新词上限" /></label>
         <label class="switch setup-switch"><input id="shuffleToggle" type="checkbox" checked /><span>打乱顺序</span></label>
-        <label class="switch setup-switch"><input id="includeSpellToggle" type="checkbox" checked /><span>练习含拼写</span></label>
-        <p class="hint" id="includeSpellHint">关闭后跳过拼写阶段；听音拼写依赖拼写，关闭时自动回落英译中</p>
+        <label class="field"><span>发音语速</span><select id="pronunciationRate" aria-label="发音语速"><option value="1">原速 1×</option><option value="0.8">慢速 0.8×</option></select></label>
+        <label class="switch setup-switch"><input id="includeSpellToggle" type="checkbox" checked /><span>保留拼写回忆</span></label>
+        <p class="hint" id="includeSpellHint">开启后，核对释义再回想英文拼写。关闭则只练翻译。</p>
         <label class="switch setup-switch"><input id="showExamplesToggle" type="checkbox" /><span>显示情景例句</span></label>
         <p class="hint" id="showExamplesHint">开启后有句才显示，无句不占位；例句数据可后接</p>
         <label class="switch setup-switch"><input id="hapticToggle" type="checkbox" checked /><span>答对答错时震动</span></label>
@@ -293,15 +295,15 @@
     <div class="modal onboard-modal" role="dialog" aria-modal="true" aria-labelledby="onboardTitle">
       <div class="modal-head"><h3 id="onboardTitle">第一次用？三步就能开始</h3></div>
       <div class="onboard-body">
-        <p class="onboard-lead">这不是词典，而是「选词 → 拆解 / 猜义 → 验证 → 拼写」的练习。练习词库在本机；插件场景对话会调用 DSH 的模型生成回复。</p>
+        <p class="onboard-lead">先试一轮，答错的词会自动收进错题本。</p>
         <ol class="onboard-steps">
-          <li><b>选词</b>：按前缀 / 后缀 / 词根筛选，或直接用全库；上方会显示命中多少词。</li>
-          <li><b>练习</b>：每轮按四阶段走，先看词缀，再猜义，验证后拼写。</li>
-          <li><b>复习</b>：练过的词按记忆曲线回来复习；进度页可导出本地备份。</li>
+          <li><b>选词</b>：直接用今日计划，或按前缀、后缀和词根筛选。</li>
+          <li><b>练习</b>：先猜词义，再看答案。想专练词义，可以在设置里关掉拼写。</li>
+          <li><b>复习</b>：到期的词会自动回来。有错题时，首页可直接重练。</li>
         </ol>
-        <p class="hint-line">进度与记录存本机（插件场景对话会发给 DSH 模型服务）；清除站点数据会丢失，重要进度请导出备份。</p>
+        <p class="hint-line">进度存在本机。换设备或清除浏览数据前，请在「进度」页导出备份。<span data-plugin-only hidden>场景对话会发送给 DSH 配置的模型服务。</span></p>
       </div>
-      <div class="form-actions"><button class="btn ghost" id="onboardSkip" type="button">跳过</button><button class="btn primary" id="onboardStart" type="button">用 10 个新词试一轮</button></div>
+      <div class="form-actions"><button class="btn ghost" id="onboardSkip" type="button">跳过</button><button class="btn primary" id="onboardStart" type="button">试一小轮</button></div>
     </div>
   </div>
 
@@ -311,8 +313,8 @@
       <div class="privacy-body">
         <p><b>存什么：</b>复习进度（SRS）、错题本、每日统计、自建词、屏蔽词、设置，以及本机埋点事件。</p>
         <p><b>存哪里：</b>只在这台设备的浏览器里（IndexedDB / localStorage）。没启用 IndexedDB 时会临时存 localStorage。</p>
-        <p><b>是否上传：</b>学习进度、错题与记录保存在本机，默认不上传；在插件场景对话等功能中会把对话内容发送给 DSH 配置的模型服务生成回复。本机埋点默认不上传，只有填写端点并开启后才会 POST。</p>
-        <p><b>怎么删：</b>下方「清除本机全部数据」，或在浏览器设置里清除本站点数据；清除后进度不可恢复，内置词库仍在。离线外壳、词库内容与已缓存的发音也会一并删除，之后首次打开需要联网重新缓存。</p>
+        <p><b>是否上传：</b>学习记录默认只保存在本机。<span data-plugin-only hidden>场景对话会发送给 DSH 配置的模型服务生成回复。</span>只有配置上报地址并主动开启，才能发送使用记录。备份不会带走这个地址和开关。</p>
+        <p><b>怎么删：</b>下方「清除本机全部数据」，或在浏览器设置里清除本站点数据；清除后进度不可恢复，内置词库仍在。已下载的词包与发音缓存也会清除。<span data-plugin-only hidden>插件还会清除离线外壳，首次打开需要联网重新缓存。</span></p>
         <p><b>备份：</b>进度页「导出本地备份」生成一个 JSON 文件，换设备时用「从备份恢复」。</p>
         <p><b>埋点：</b>只记录打开、开局、导入等关键事件，最多保留 <span id="privacyMaxEvents">1200</span> 条；匿名，无账号或设备标识。</p>
         <p class="hint-line" id="privacyStorage">离线缓存版本：读取中…</p>
@@ -394,7 +396,7 @@
           <div class="help-box"><b>手机</b>点「复制提示词」→ 发给 AI 生成 CSV → 回到这里点选文件导入。也可点「粘贴词表临时练习」直接练，不写入自建词库。</div>
           <div class="help-box"><b>电脑</b>把文件拖进上方虚线框；或下载模板/示例改好再导入。JSON 可为数组或 <code>{"words":[...]}</code>。</div>
           <div class="help-box"><b>CSV 列</b>表头 <code>word,meaning,pos,prefixes,suffixes</code>。<code>word</code>/<code>meaning</code> 必填；义项用 <code>；</code>，词缀写 <code>un-</code>/<code>-able</code>。</div>
-          <div class="help-box"><b>注意</b>UTF-8；重复词跳过；有离线音频的词会播发音，没有则静音文字练习。</div>
+          <div class="help-box"><b>注意</b>UTF-8；重复词跳过；有录音的词可播放；没有录音时用文字练，不用系统语音代读。</div>
         </div>
       </details>
       <div id="importResult"></div>

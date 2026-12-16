@@ -120,17 +120,16 @@ function storagePage(shared, id) {
     uid: (() => { let seq = 0; return () => id + '-' + (++seq) })(),
     window: { dispatchEvent: (e) => events.push(e), WordDeskScenes: shared.scenes, addEventListener: (name, fn) => { listeners[name] = fn } },
     // pagehide hands the scene module its chance to write, as env.js does for the real page.
-    flushDraft() { if (shared.scenes && shared.scenes.flush) shared.scenes.flush() }, clearPlayingState() {},
+    flushDraft() { if (shared.scenes && shared.scenes.flush) shared.scenes.flush() }, clearPlayingState() {}, stopSpeaking() {},
     $: () => null, location: { reload: () => events.push({ type: 'reload' }) },
     snapshotLocalState: () => ({}), restoreLocalState() {}, rollbackBackupWrites() {}, track() {},
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail } },
     toast: (text) => notices.push(text),
-    setTimeout: () => 1, clearTimeout() {},
-    setInterval: (fn) => { if (shared.heartbeats) shared.heartbeats.push(fn); return 1 },
+    setTimeout(fn, ms) { if (ms === 5000 && shared.heartbeats) shared.heartbeats[0] = fn; return 1 }, clearTimeout() {},
     pruneStoredEvents() {}, sanitizeBackupSettings: (x) => x, normalizeDaily: (x) => x || {}, esc: (x) => String(x),
     isPlainObject: (x) => x && typeof x === 'object', normalizeEnglish: (x) => x,
     dateKey: () => '2026-12-09', makeWord: (x) => x,
-    ENV: {}, VOICE: {}, FEATURES: {}, BUILTIN_VERSION: 'test', DAILY_NEW_MAX: 15,
+    ENV: { mode: 'plugin' }, document: {hidden:false}, VOICE: {}, FEATURES: {}, BUILTIN_VERSION: 'test', DAILY_NEW_MAX: 15,
   })
   const persistence = app.slice(app.indexOf('const WRITER_LEASE_KEY'), app.indexOf('/* ---------- 词缀拆解'))
   vm.runInContext([
@@ -141,7 +140,7 @@ function storagePage(shared, id) {
     /^  window.addEventListener\('pagehide'.*$/m.exec(app)[0],
     /^const FSRS = \(\(\) => \{[\s\S]*?^\}\)\(\);/m.exec(app)[0],
     extractTopFunction(app, 'normalizeSrsRecord'), extractTopFunction(app, 'normalizeWrongEntry'),
-    extractTopFunction(app, 'buildProgressPayload'), extractTopFunction(app, 'clearAllLocalData'), extractTopFunction(app, 'applyBackup'),
+    extractTopFunction(app, 'buildProgressPayload'), extractTopFunction(app, 'clearAllLocalData'), extractTopFunction(app, 'applyBackup'), extractTopFunction(app, 'applyBackupWrites'),
     extractTopFunction(app, 'parseBackup'), extractTopFunction(app, 'normalizePendingKV'), extractTopFunction(app, 'mergeLocalDraft'), extractTopFunction(app, 'backupPreviewHTML'),
     'this.api={DB, loadState, ensureWriter, releaseWriterLease, saveKV, flushKV, saveSrs, buildProgressPayload, parseBackup, backupPreviewHTML, clearAllLocalData, applyBackup, pendingKV, pendingSrs,'
     + ' setSrs(r){srsMap[r.word]=r}, getSrs(){return srsMap}, setStats(v){stats=v}, getStats(){return stats}, setDaily(v){daily=v}, getDaily(){return daily}};',
@@ -415,11 +414,11 @@ test('a running single page renews its lease while idle, without reviving a rele
   const shared = { storage: memoryStorage(), clock: { now: 100000 }, heartbeats: [] }
   const page = storagePage(shared, 'idle')
   await page.loadState()
-  for (let i = 0; i < 6; i++) { shared.clock.now += 5000; shared.heartbeats.forEach((fn) => fn()) }
+  for (let i = 0; i < 6; i++) { shared.clock.now += 5000; await Promise.all(shared.heartbeats.map((fn) => fn())) }
   page.saveKV('stats', { answered: 1 })
   assert.equal(await page.flushKV(), true)
   page.releaseWriterLease()
-  shared.heartbeats.forEach((fn) => fn())
+  await Promise.all(shared.heartbeats.map((fn) => fn()))
   assert.equal(page.ensureWriter(), false)
 })
 
@@ -632,6 +631,7 @@ test('backup preview counts the scene drafts and the unsaved changes the import 
 for (const method of ['persistLibrary', 'flushNow']) {
   test(`scene ${method} reports failure and retains the unsaved notice after a rejected save`, async () => {
     const scene = sceneStorage({ get() {}, set: async () => false })
+    scene.cache.dirty = true
     assert.equal(await scene[method](), false)
     assert.equal(scene.cache.dirty, true)
     assert.equal(scene.notices.removed, 0)
@@ -659,4 +659,43 @@ test('IDB generation blocks stale writes when localStorage is unavailable and no
   assert.equal(await b.flushKV(), false)
   assert.equal(b.pendingKV.stats, 'stale')
   assert.equal(await a.DB.getStrict('kv', 'stats'), 'new')
+})
+
+
+test('the real blank scene library remains clean and imports its first backup', async () => {
+  const scenes = {};
+  const page = storagePage({ storage: memoryStorage(), scenes, locks: memoryLocks() }, 'blank-library');
+  await page.loadState();
+  const w = { WordDeskStore: {
+    get: (key) => page.DB.getStrict('kv', key),
+    set: (key, value) => { page.saveKV(key, value); return page.flushKV(); },
+  }};
+  vm.runInContext(src, makeSandbox({ window: w, document: { querySelectorAll() { return []; } } }));
+  Object.assign(scenes, w.WordDeskScenes);
+  assert.equal((await scenes.reloadStore(true)).count, 0);
+  assert.equal(scenes.hasUnsaved(), false);
+  assert.equal(await scenes.flush(), true);
+  assert.equal(await page.DB.getStrict('kv', 'sceneLibrary.v1'), null);
+  await page.applyBackup(page.parseBackup({ app: 'word-desk', schemaVersion: 1, exportedAt: new Date().toISOString(),
+    data: { sceneLibrary: sceneLibrary('the scene survives the first restore') } }));
+  assert.equal((await page.DB.getStrict('kv', 'sceneLibrary.v1')).scenes[0].draft, 'the scene survives the first restore');
+  assert.equal((await scenes.reloadStore(true)).count, 1);
+});
+
+test('retry-read restores the local draft, leaves a pending round opt-in, and never groups', async () => {
+  const state = { activeSceneId:'saved', draft:'untouched text', readBlocked:true, roundKey:'round', mergedRoundKey:'', batchWords:[{ word:'able' }], busyKind:'' }
+  const scene = { id:'saved', draft:'' }
+  const cache = { readState:'failed', library:{ scenes:[scene] } }
+  let modelCalls=0, writes=0
+  const sb = { state, cache, str: (text) => text.trim(), layerOpen:true, launcherHostEl:{isConnected:true}, renderAll() {}, activeScene() { return scene },
+    async loadLibrary(force) { assert.equal(force,true); cache.readState='ok' },
+    persistLibrary() { writes++ }, async mergeBatch() { modelCalls++ } }
+  vm.runInNewContext(extractTopFunction(readSite('scene.js'),'retryRead') + '\nthis.retryRead=retryRead;',sb)
+  await sb.retryRead()
+  assert.equal(state.readBlocked,false)
+  assert.equal(scene.draft,'untouched text')
+  assert.equal(writes,1)
+  assert.equal(modelCalls,0)
+  assert.equal(state.mergedRoundKey,'')
+  assert.match(state.notice,/用模型归入场景/)
 })

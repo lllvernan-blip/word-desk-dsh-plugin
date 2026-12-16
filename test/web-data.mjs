@@ -4,15 +4,17 @@
 // Both lists are hand-edited pipe rows: one stray separator shifts every field
 // after it and nothing throws, the meaning just lands in the wrong column. The
 // clamp between the lists, the audio pack and the header comments is checked
-// too, because a word that loses its mp3 silently disappears from listening
+// too, because a word that loses its mp3 is no longer playable
 // practice instead of failing.
 //
 // The root table is worse: content/roots.json and the offline copy in
 // roots-data.js are generated in another repository and copied in by hand, so a
 // half-finished sync leaves the app serving two different tables with nothing
 // to show for it. The checks below pin the pairs that have to agree.
+import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync, readdirSync } from 'node:fs'
 import { readSite, extractTopArray } from './harness.mjs'
 
 const words = extractTopArray(readSite('words.js'), 'RAW_WORDS')
@@ -105,19 +107,33 @@ test('the neural audio index covers exactly the two lists, with no leftovers', (
   const got = new Set(Object.keys(audio.words))
   const missing = [...expected].filter((key) => !got.has(key)).sort()
   const orphan = [...got].filter((key) => !expected.has(key)).sort()
-  assert.deepEqual(missing, [], 'words with no neural mp3 (they lose listening practice)')
+  assert.deepEqual(missing, [], 'words with no playable local mp3')
   assert.deepEqual(orphan, [], 'mp3 files with no matching word')
 })
 
-test('every audio entry points at a file that exists and states its voice', () => {
-  const bad = []
-  for (const [key, entry] of Object.entries(audio.words)) {
-    if (!entry || typeof entry.file !== 'string' || !entry.file) bad.push([key, 'file'])
-    else if (!(entry.bytes > 0)) bad.push([key, 'bytes'])
-    else if (!(entry.duration > 0)) bad.push([key, 'duration'])
+test('every slot belongs to an exact in-bounds independent MP3 in the shipped shards', () => {
+  const dir = new URL('../assets/wd/audio-neural/', import.meta.url)
+  assert.equal(audio.version, 2)
+  assert.equal(audio.codec, 'mp3')
+  assert.equal(audio.sampleRate, 24000)
+  assert.ok(typeof audio.voice === 'string' && audio.voice, 'source voice provenance is retained')
+  assert.deepEqual(readdirSync(dir).sort(), ['index.json', ...audio.packs].sort(), 'audio folder holds no unindexed leftovers')
+  const packs = audio.packs.map(name => {
+    assert.match(name, /^pack-slim-[0-9]{3}\.bin$/)
+    return readFileSync(new URL(name, dir))
+  })
+  const ends = packs.map(() => 0)
+  for (const [word, slot] of Object.entries(audio.words)) {
+    assert.ok(Array.isArray(slot) && slot.length === 3 && slot.every(Number.isSafeInteger), word)
+    const [p, offset, count] = slot
+    assert.equal(ends[p], offset, word + ' is missing, overlaps, or leaves a gap')
+    const bytes = packs[p].subarray(offset, offset + count)
+    assert.ok(count > 0 && bytes.length === count, word + ' is out of bounds')
+    assert.equal(bytes[0], 0xff, word + ' must start with an MP3 frame sync')
+    assert.equal(bytes[1] & 0xfe, 0xf2, word + ' must be MPEG-2 layer III')
+    ends[p] += count
   }
-  assert.deepEqual(bad.slice(0, 5), [], 'audio entries with missing bookkeeping')
-  assert.ok(typeof audio.voice === 'string' && audio.voice, 'the index must name the voice it was built with')
+  assert.deepEqual(ends, packs.map(pack => pack.length), 'no pack contains unaccounted bytes')
 })
 
 // The root table: content/roots.json is the source of truth, roots-data.js is
@@ -206,4 +222,27 @@ test('a root without a family of its own is on the whitelist', () => {
     .map(([id]) => id)
   const unexpected = lonely.filter((id) => !LONELY_ROOT_WHITELIST.has(id))
   assert.deepEqual(unexpected, [], 'roots that arrive without a family of their own')
+})
+
+test('tracked shared mirror stamp covers byte-exact UI and sense recordings, even without the web checkout', () => {
+  const base = new URL('../assets/wd/', import.meta.url)
+  const media = 'content/pronunciation/'
+  const expected = ['app.js','index.html','styles.css', ...readdirSync(new URL(media, base)).map(f => media + f)].sort()
+  const stamp = JSON.parse(readFileSync(new URL('../tools/mirror-hashes.json', import.meta.url)))
+  assert.deepEqual(Object.keys(stamp).sort(), expected)
+  for (const name of expected) assert.equal(createHash('sha256').update(readFileSync(new URL(name,base))).digest('hex'), stamp[name], name)
+})
+
+test('bundled sense recordings have source, PD-self attribution and matching notices', () => {
+  const manifest = JSON.parse(readSite('content/pronunciation/sources.json'))
+  assert.equal(manifest.length,4)
+  const notice = readFileSync(new URL('../NOTICE.md', import.meta.url), 'utf8')
+  const licenses = readFileSync(new URL('../THIRD_PARTY_LICENSES.md', import.meta.url), 'utf8')
+  assert.match(notice,/\]\(\.\/THIRD_PARTY_LICENSES\.md#分义项发音试点\)/)
+  for (const entry of manifest) {
+    assert.equal(entry.attribution,'Dvortygirl')
+    assert.equal(entry.license,'Public domain (PD-self)')
+    assert.ok(licenses.includes(entry.sourceUrl), entry.sourceUrl)
+    assert.equal(createHash('sha256').update(readFileSync(new URL('../assets/wd/content/pronunciation/'+entry.name, import.meta.url))).digest('hex'),entry.sha256)
+  }
 })

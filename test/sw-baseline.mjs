@@ -283,6 +283,26 @@ if (process.argv.includes('--serve')) {
     assert.equal(host.request('/wd/index.html', 'POST').status, 404)
   })
 
+
+  test('packed pronunciation preserves the exact bytes and GET/HEAD MP3 URL', () => {
+    const index = JSON.parse(readFileSync(new URL('audio-neural/index.json', SITE), 'utf8'))
+    const host = createHost()
+    const keys = Object.keys(index.words)
+    for (const key of ['able', keys[0], keys[Math.floor(keys.length / 2)], keys.at(-1)]) {
+      const [pack, offset, count] = index.words[key]
+      const expected = readFileSync(new URL('audio-neural/' + index.packs[pack], SITE)).subarray(offset, offset + count)
+      const path = '/wd/audio-neural/words/' + key + '.mp3'
+      for (const method of ['GET', 'HEAD']) {
+        const response = host.request(path, method)
+        assert.equal(response.status, 200, path)
+        assert.equal(response.headers['content-type'], 'audio/mpeg')
+        assert.equal(Number(response.headers['content-length']), count)
+        assert.deepEqual(response.body, method === 'GET' ? expected : undefined)
+      }
+    }
+    assert.equal(host.request('/wd/audio-neural/words/unindexedwordfixture.mp3').status, 404)
+  })
+
   test('bridge.js embeds a fresh single-use token that the Host accepts exactly once', async () => {
     const host = createHost()
     const first = host.request('/wd/bridge.js')

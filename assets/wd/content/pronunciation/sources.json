@@ -1,0 +1,54 @@
+[
+  {
+    "key": "record-noun",
+    "name": "record-noun-v1.mp3",
+    "attribution": "Dvortygirl",
+    "license": "Public domain (PD-self)",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:En-us-record-noun.ogg",
+    "sourceOriginal": "https://upload.wikimedia.org/wikipedia/commons/f/f3/En-us-record-noun.ogg",
+    "sourceSha256": "0112e9fc7875661b2a5d5a2fa0c691192374d6357d1d0da6f37d27afacf44ac2",
+    "sha256": "badbfe4cb1bab649ce351c04a515d687178bd1e068c7e44618bf173afedc062f",
+    "bytes": 2733,
+    "gain": "unchanged",
+    "encoding": "MP3 32 kbps, 24 kHz mono, Ogg Vorbis source transcoded"
+  },
+  {
+    "key": "record-verb",
+    "name": "record-verb-v1.mp3",
+    "attribution": "Dvortygirl",
+    "license": "Public domain (PD-self)",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:En-us-record-verb.ogg",
+    "sourceOriginal": "https://upload.wikimedia.org/wikipedia/commons/b/bd/En-us-record-verb.ogg",
+    "sourceSha256": "19cc14a0ccf4fb30f16f071f275be878d62626fded10c15df8908364ba8862a0",
+    "sha256": "8ef1146dcdb34e2950cac360f2092467dfdfd551286cbda5ca1b1fac88790b45",
+    "bytes": 3117,
+    "gain": "unchanged",
+    "encoding": "MP3 32 kbps, 24 kHz mono, Ogg Vorbis source transcoded"
+  },
+  {
+    "key": "read-present",
+    "name": "read-present-v1.mp3",
+    "attribution": "Dvortygirl",
+    "license": "Public domain (PD-self)",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:En-us-read.ogg",
+    "sourceOriginal": "https://upload.wikimedia.org/wikipedia/commons/5/50/En-us-read.ogg",
+    "sourceSha256": "78860b8c3b4f9d6eeaeb57f90efc7ea064f8684e38eaea3557014f66e3610666",
+    "sha256": "a7a26313d6fc241609dba77a2ff102d15c1374f72ab086f8593f9c76775b5290",
+    "bytes": 6285,
+    "gain": "unchanged",
+    "encoding": "MP3 32 kbps, 24 kHz mono, Ogg Vorbis source transcoded"
+  },
+  {
+    "key": "read-past",
+    "name": "read-past-v1.mp3",
+    "attribution": "Dvortygirl",
+    "license": "Public domain (PD-self)",
+    "sourceUrl": "https://commons.wikimedia.org/wiki/File:En-us-read-past.ogg",
+    "sourceOriginal": "https://upload.wikimedia.org/wikipedia/commons/8/84/En-us-read-past.ogg",
+    "sourceSha256": "f36d996a351cc3da5cf54180b70c497e80cccc522f00c6459f2fd52d8705babc",
+    "sha256": "f2a5cd20fb7450ba25f4919d33a51a42e5cca5ccabdd588a6b7f63ccfbda8033",
+    "bytes": 7629,
+    "gain": "unchanged",
+    "encoding": "MP3 32 kbps, 24 kHz mono, Ogg Vorbis source transcoded"
+  }
+]

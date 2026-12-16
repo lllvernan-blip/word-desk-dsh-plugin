@@ -16,12 +16,12 @@ Word Desk 是 DeepSeek Harness（DSH）的背单词 + 场景对话插件：在 D
 
 ### 路线一：本地 tgz（不需要网络，不需要 git）
 
-这个插件可以用**一个文件**分发：`word-desk-dsh-plugin-0.1.1.tgz`（约 13 MB）。不需要 Git、不需要 SSH key、不需要 npm / pnpm 命令，也不需要改任何配置文件。
+这个插件可以用**一个文件**分发：`word-desk-dsh-plugin-0.1.5.tgz`（约 6 MiB）。不需要 Git、不需要 SSH key、不需要 npm / pnpm 命令，也不需要改任何配置文件。
 
 ### 你会收到
 
-- `word-desk-dsh-plugin-0.1.1.tgz`（不要解压）
-- 需要核对文件时，再对照同目录的 `word-desk-dsh-plugin-0.1.1.tgz.sha256`
+- `word-desk-dsh-plugin-0.1.5.tgz`（不要解压）
+- 需要核对文件时，再对照同目录的 `word-desk-dsh-plugin-0.1.5.tgz.sha256`
 
 ### 四步装好
 
@@ -30,8 +30,8 @@ Word Desk 是 DeepSeek Harness（DSH）的背单词 + 场景对话插件：在 D
 3. 在“包名或地址”里粘贴 tgz 的完整路径：
    - Windows：在文件资源管理器里按住 **Shift** 右键点这个 tgz →「复制文件地址」，回到 DSH 粘贴；如果两端带英文引号，把引号删掉。
    - macOS：在访达里按住 **Option** 右键点这个 tgz →「拷贝 … 为路径名」，再粘贴。
-   - Windows 示例：`C:\Users\你的名字\Downloads\word-desk-dsh-plugin-0.1.1.tgz`
-   - macOS 示例：`/Users/你的名字/Downloads/word-desk-dsh-plugin-0.1.1.tgz`
+   - Windows 示例：`C:\Users\你的名字\Downloads\word-desk-dsh-plugin-0.1.5.tgz`
+   - macOS 示例：`/Users/你的名字/Downloads/word-desk-dsh-plugin-0.1.5.tgz`
    - 如果粘贴后提示路径不存在，先把 tgz 放到 `D:\WordDesk\` 这类简单路径（不要带引号）再复制一次。
 4. 点「安装」→ 完成后点「立即启用」。若界面提示重启或刷新，按提示做一次。
 
@@ -75,12 +75,12 @@ ERR_PNPM_GIT_RESOLVE_FAILED ... git ls-remote failed
 
 ### 更新
 
-收到新的 tgz 后：先在插件列表移除旧版，再按上面四步安装新 tgz，然后重启或刷新。不要依赖 GitHub 地址自动更新。
+收到新的 tgz 后：先在插件列表移除旧版，再按上面四步安装新 tgz，然后完整退出并重新启动 DSH（不能只刷新页面）。先导出旧版进度；不要热切换正在使用的插件目录。不要依赖 GitHub 地址自动更新。
 
 ### 安装体量（实测）
 
-- tgz **13.19 MB**；解包后 **15.47 MB**、**3,430 个文件**。
-- 其中 `assets/wd/` 有 3,419 个文件，包括 3,400 个单词发音 MP3（约 13.6 MB）。
+- 本版安装资料以未压缩的 `plugin/` 文件夹交付。正式分发时，按下文可选命令生成安装包；打包报告列实际下载和解包体积。
+- 3,400 条内置发音保留在 100 个分片（约 6.11 MiB）；DSH仍为每个词返回标准 MP3，不需要额外音频服务。
 - 本机 tgz 安装不下载仓库；pnpm 解包在 1 秒左右完成（不含 DSH 自身检查）。
 
 ## 环境要求
@@ -97,7 +97,7 @@ ERR_PNPM_GIT_RESOLVE_FAILED ... git ls-remote failed
 dsh plugin --profile web add link:/absolute/path/to/word-desk-dsh-plugin
 
 # 本机 tgz
-dsh plugin --profile web add /absolute/path/to/word-desk-dsh-plugin-0.1.1.tgz
+dsh plugin --profile web add /absolute/path/to/word-desk-dsh-plugin-0.1.5.tgz
 
 # GitHub（仅在 HTTPS 可访问时）
 dsh plugin --profile web add github:lllvernan-blip/word-desk-dsh-plugin
@@ -130,7 +130,7 @@ dsh plugin --profile web add github:lllvernan-blip/word-desk-dsh-plugin
 | `lib/index.js` | Host 半：注册 `/wd` 静态路由、一次性令牌桥接、调用 LLM、模型路由解析 |
 | `lib/client.js` | Client 半（预构建）：注册侧栏页签 / 顶栏入口 / 左侧栏页面 / 插件页的模型选择 |
 | `locale/`、`icon.svg` | DSH 读取的插件显示名、描述与图标 |
-| `assets/wd/` | Word Desk 静态站点与单词音频（3,419 个文件，约 15.4 MB） |
+| `assets/wd/` | Word Desk 静态站点与单词音频（包含音频分片，不含几千个散装文件） |
 | `cordis.patch.yml` | bundle patch：只插入 `word-desk-bridge`，不带模型默认值 |
 | `scripts/pack.mjs` | 可重复执行的打包与校验脚本，产物在 `dist/` |
 | `tools/check-drift.mjs` | 跨仓漂移检查：比对插件与源仓 word-desk 的词库、词根表、图标等副本 |
@@ -150,13 +150,13 @@ npm run pack:plugin -- --skip-tests
 - `dist/word-desk-dsh-plugin-<version>.tgz.sha256`
 - `dist/pack-report.json`（文件数、解包/打包体积、哈希）
 
-脚本会逐项核对 `package.json` 的 `files`、必需的 `lib/` / `assets/` / `locale/` 文件、3,000 个以上的发音 MP3，并拒绝 `test/`、`.demo-video/`、`node_modules/` 等本机内容。
+脚本会逐项核对 `package.json` 的 `files`、必需的 `lib/` / `assets/` / `locale/` 文件、3,400 个发音索引和每个分片内的字节范围，并拒绝 `test/`、`.demo-video/`、`node_modules/` 等本机内容。
 
 ## 已知限制
 
 - 已在 **macOS 桌面端**和 **Windows 桌面端**完成实机验证：Host 静态路由返回 200、`/wd/bridge.js` 正常注入一次性令牌、插件行 `enabled: true`。Windows 那台缺 git，走的是本地 tgz。
-- 面向 DSH **0.2.2-rc.5**；peer 依赖 `@deepseek-ai/dsh-llm` 要求 `>=0.2.2-rc.5 <0.3.0`（并标记为 optional）。
-- `assets/wd/` 体积较大（约 15.4 MB，其中 3,400 个发音 MP3 约 13.6 MB），安装比纯代码插件稍慢。
+- 面向 DSH **0.2.2-rc.5**；peer 依赖 `@deepseek-ai/dsh-llm` 要求 `>=0.2.2-rc.5 <0.4.0-0`（并标记为 optional）。
+- 发音从原声源以更低码率压制，词数和音源不变，音质并非无损。词库仍随插件安装，播过的发音仍可缓存。
 - 插件界面文案目前为中文；`locale/` 只影响 DSH 插件列表里的名称与描述。
 
 ## 开发
@@ -181,10 +181,12 @@ npm run test:all   # 上面几套一起跑，CI 用的就是这个
 
 ### 跨仓漂移检查
 
+精简工作区：`app.js`、`index.html`、`styles.css` 只改 `../site/dist/` 中的一份，在网页仓运行 `node tools/sync-plugin.mjs --write --plugin-root <插件仓路径>`，并同步递增两端的 `sw.js` 缓存版本。镜像及校验清单 `tools/mirror-hashes.json` 一起纳入插件仓；插件独有的场景、普通发音与桥接逻辑不参与镜像。
+
 插件里的词表、词根表、图标等是从独立站源仓 word-desk 手工复制过来的，复制动作没有记录，源仓改了插件没跟只能靠人记得核。这个脚本替人做这件事：
 
 ```sh
-npm run check:drift                                  # 源仓默认找同级的 ../word-desk
+npm run check:drift                                  # 本工作区默认使用同级 ../site
 npm run check:drift -- --source /path/to/word-desk   # 或直接给路径
 WORD_DESK_SOURCE=/path/to/word-desk npm run check:drift
 ```
@@ -200,3 +202,5 @@ WORD_DESK_SOURCE=/path/to/word-desk npm run check:drift
 本插件的桥接代码（`lib/`、`cordis.patch.yml`）采用 [MIT](./LICENSE)。
 
 `assets/wd/` 是从 Word Desk 网页版带入的静态站点，其中的词库（ECDICT，MIT）、发音音频与声库等第三方内容遵循各自许可证，逐项列在 [NOTICE.md](./NOTICE.md)。
+
+练词和点读不会自动请求模型。只有主动点「用模型归入场景」或主动进入相关场景对话操作时才需要模型；分组按钮会注明本轮词和释义会发给 DSH 模型。

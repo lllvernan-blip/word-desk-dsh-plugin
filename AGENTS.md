@@ -13,7 +13,7 @@ DeepSeek Harness 的背单词插件。在 DSH 里以同源 iframe 打开一个�
 - **Host 半** `lib/index.js` — 注册 `/wd/` 静态路由、签发一次性令牌、把页面发来的对话转给 `ctx.llm.stream`，并解析该用哪个 provider/model。
 - **浏览器半** `lib/client.js` — 在 DSH 里注册三个入口（右侧栏页签、顶栏按钮、左侧栏整页），把页面装进 iframe，并代理页面与 Host 之间的消息。
 
-`assets/wd/` 是练习站本体，最初从 Word Desk 网页版带入，此后两边已各自演进、出现明显分叉，改插件这边不会再同步回网页版。
+`assets/wd/` 是练习站本体，最初从 Word Desk 网页版带入，此后两边已各自演进、出现明显分叉，改除标为镜像的三个文件外，插件特有能力不回同步到网页版。
 
 共享内容（词根表 `content/roots.json` 与 `roots-data.js`）需要按需手动同步。源房在 word-desk 仓库的 `tools/build-roots.py`，它拿那边的种子 roots.json 当底，按规则把可透明拆解的内置词补进 `words`。要改词根去那边改、重新生成，再把 `content/roots.json`、`roots-data.js` 和三件套的最后一步（`content/manifest.json` 里的 `roots.version` / `roots.count`、`sw.js` 的缓存版本）一起同步过来，少一步用户就拿不到新表。
 
@@ -26,6 +26,7 @@ DeepSeek Harness 的背单词插件。在 DSH 里以同源 iframe 打开一个�
 - `package.json` — 包元数据、`dsh` 字段（bundle patch / client 平台）、scripts、`files` 白名单
 - `scripts/pack.mjs` — 打包分发件：`npm pack`、逐文件核对、校验本机痕迹、出 sha256
 - `tools/check-drift.mjs` — 跨仓漂移检查：比对插件与源仓 word-desk 的词库、词根表、图标等副本
+- `tools/mirror-hashes.json` — 共享页面和义项录音的 SHA-256 校验，跟镜像一起提交
 - `tools/secret-scan.mjs` — 凭据扫描工具
 - `test/harness.mjs` — 从 `assets/wd/` 真实源码里抽函数文本进 vm 跑，其余测试共用
 - `test/sw-baseline.mjs` — Host 半的主测试：路由、令牌、桥接、模型解析、插件行配置
@@ -34,14 +35,14 @@ DeepSeek Harness 的背单词插件。在 DSH 里以同源 iframe 打开一个�
 - `test/docs.mjs` — 本文件与 README 的腐化检查：路径、命令、版本号、文件清单
 - `test/drift-check.mjs` — 漂移检查脚本自身的契约：三类结论与退出码
 - `assets/wd/index.html` — 练习站入口页
-- `assets/wd/app.js` — 练习站主程序
+- `assets/wd/app.js` — 练习站主程序，与 `index.html` 和 `styles.css` 均由独立站维护源镜像，先改网页源，在网页仓运行 `node tools/sync-plugin.mjs --write --plugin-root <插件仓路径>`
 - `assets/wd/env.js` — DSH 平台适配层（neural 音频、桥接挂载、场景层嵌入）
 - `assets/wd/scene.js` — 场景对话
 - `assets/wd/words.js`、`assets/wd/words-core.js` — 词库本体（`words-core.js` 自动生成，勿手改）
 - `assets/wd/styles.css`、`assets/wd/scene.css` — 样式
 - `assets/wd/sw.js` — Service Worker，`app.js`/样式走网络优先
 - `assets/wd/content/` — 词根、例句、敏感词、扩展词
-- `assets/wd/audio-neural/` — 发音音频与索引
+- `assets/wd/audio-neural/` — MP3 音频分片与索引；Host 暴露旧单词 MP3 URL，所以索引换代不改浏览器缓存地址
 - `locale/zh.json`、`locale/en.json` — 插件在 DSH 里的显示名与说明
 - `.github/workflows/test.yml` — CI，跑 `npm run test:all`
 - `README.md` — 给装着用的人：安装、模型设置、更新
@@ -65,7 +66,7 @@ DeepSeek Harness 的背单词插件。在 DSH 里以同源 iframe 打开一个�
 
 1. **`cordis.patch.yml` 里不许写 provider/model。** 写了就只在作者机器上成立，别人装完调不通模型。解析在 `lib/index.js` 的 `resolveModelRoute`，顺序是插件设置 → 宿主默认模型 → 第一个有模型的 provider。
 2. **`dsh.profile.bundles` 是 DSH 启动时的快照。** 改了插件清单要重启整个 DSH，刷新页面没用。
-3. **本机是 `link:` 安装。** `~/.dsh/profiles/desktop/node_modules/word-desk-dsh-plugin` 软链到本仓库，改代码立刻生效，不要去「添加插件」里重装。
+3. **本机是 `link:` 安装。** `~/.dsh/profiles/desktop/node_modules/word-desk-dsh-plugin` 原版可能由软链装载。当前目录是独立轻量版，不要替换原安装来跑测试。
 
 ## 已知的坑
 
@@ -78,7 +79,10 @@ DeepSeek Harness 的背单词插件。在 DSH 里以同源 iframe 打开一个�
 ## 常见任务
 
 - **跑全部测试**：`npm run test:all`
-- **查跨仓漂移**：`npm run check:drift`，源仓默认找同级的 `../word-desk`，也可 `npm run check:drift -- --source <路径>`；源仓不在场就跳过并退出 0
+- **查跨仓漂移**：`npm run check:drift`，工作区默认使用同级的 `../site`，也可 `npm run check:drift -- --source <路径>`；源仓不在场就跳过并退出 0
 - **打分发件**：`npm run pack:plugin`，产物在 `dist/`
 - **改词库**：`assets/wd/words-core.js` 是生成物，重新生成后要重新应用文件头记的四条手改备忘
 - **发版**：改 `version` → 跑 `test:all` → `pack:plugin` → 提交 → 推送 → 把新 tgz 发给用的人
+
+
+分义项录音和授权清单从 `../site/dist/content/pronunciation/` 同步，由网页仓 `tools/sync-plugin.mjs` 管理；不存在上层工作区也能运行。检查时用 `--check --plugin-root <插件仓路径>`。更新现有安装前先导出备份并完全退出 DSH，不能在宿主运行时替换链接目录。

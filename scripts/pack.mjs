@@ -10,8 +10,7 @@ import { gunzipSync } from 'node:zlib'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DIST = join(ROOT, 'dist')
-const MIN_PACKED_BYTES = 8 * 1024 * 1024
-const MAX_PACKED_BYTES = 25 * 1024 * 1024
+const MAX_PACKED_BYTES = 7 * 1024 * 1024
 const FORBIDDEN = [
   /^package\/(?:test|\.demo-video|\.github|\.git|node_modules|scripts|dist)\//,
   /^package\/assets\/wd\/audio-neural\/failures\.json$/,
@@ -130,8 +129,8 @@ function main() {
   for (const name of entries.keys()) {
     if (FORBIDDEN.some(re => re.test(name))) problems.push('machine-local or forbidden path packed: ' + name)
   }
-  if (bytes.length < MIN_PACKED_BYTES || bytes.length > MAX_PACKED_BYTES) {
-    problems.push(`packed size ${bytes.length} is outside ${MIN_PACKED_BYTES}..${MAX_PACKED_BYTES}`)
+  if (bytes.length > MAX_PACKED_BYTES) {
+    problems.push(`packed size ${bytes.length} exceeds the ${MAX_PACKED_BYTES}-byte budget`)
   }
   const required = [
     'lib/index.js', 'lib/client.js', 'cordis.patch.yml', 'icon.svg', 'locale/en.json', 'locale/zh.json',
@@ -139,8 +138,24 @@ function main() {
     'assets/wd/sw.js', 'assets/wd/content/manifest.json', 'assets/wd/audio-neural/index.json',
   ]
   for (const name of required) if (!entries.has('package/' + name)) problems.push('required file missing: ' + name)
-  const mp3 = [...entries.keys()].filter(name => name.startsWith('package/assets/wd/audio-neural/words/') && name.endsWith('.mp3'))
-  if (mp3.length < 3000) problems.push(`too few pronunciation files: ${mp3.length}`)
+  const sensePath = 'assets/wd/content/pronunciation/'
+  const senses = JSON.parse(readFileSync(join(ROOT, sensePath, 'sources.json'), 'utf8'))
+  if (!entries.has('package/' + sensePath + 'sources.json')) problems.push('sense audio attribution missing')
+  for (const row of senses) if (entries.get('package/' + sensePath + row.name) !== row.bytes) problems.push('sense audio missing or truncated: ' + row.name)
+  const audioPath = 'assets/wd/audio-neural/'
+  const idx = JSON.parse(readFileSync(join(ROOT, audioPath, 'index.json'), 'utf8'))
+  const pronunciations = Object.keys(idx.words).length
+  const shardSizes = idx.packs.map(pack => entries.get('package/' + audioPath + pack))
+  const shardOffsets = idx.packs.map(() => 0)
+  if (pronunciations !== 3400) problems.push('unexpected pronunciation word count: ' + pronunciations)
+  for (const [word, [p, start, count]] of Object.entries(idx.words)) {
+    if (start !== shardOffsets[p] || count <= 0 || !shardSizes[p] || start + count > shardSizes[p]) {
+      problems.push('bad pronunciation slice: ' + word)
+      break
+    }
+    shardOffsets[p] += count
+  }
+  if (shardOffsets.some((end, i) => end !== shardSizes[i])) problems.push('audio index does not cover all packed bytes')
 
   if (problems.length) {
     for (const p of problems) log('✖ ' + p)
@@ -153,7 +168,7 @@ function main() {
   const report = {
     name: manifest.name, version: manifest.version, file: result.filename,
     packedBytes: bytes.length, unpackedBytes: unpacked, entries: entries.size,
-    pronunciationFiles: mp3.length, sha256, builtAt: new Date().toISOString(),
+    pronunciations, pronunciationPacks: idx.packs.length, sha256, builtAt: new Date().toISOString(),
   }
   writeFileSync(join(DIST, `${result.filename}.sha256`), `${sha256}  ${result.filename}\n`)
   writeFileSync(join(DIST, 'pack-report.json'), JSON.stringify(report, null, 2) + '\n')
@@ -166,7 +181,7 @@ function main() {
     `文件核对（可选）：\n  sha256 ${sha256}\n  ${result.filename}\n`)
 
   log(`\n✔ ${tarball}\n  ${(bytes.length / 1024 / 1024).toFixed(2)} MB packed · ${(unpacked / 1024 / 1024).toFixed(2)} MB unpacked · ${entries.size} files`)
-  log(`  ${mp3.length} pronunciation MP3s verified\n  sha256 ${sha256}\n  checksum ${join(DIST, `${result.filename}.sha256`)}`)
+  log(`  ${pronunciations} pronunciation clips verified in ${idx.packs.length} shards\n  sha256 ${sha256}\n  checksum ${join(DIST, `${result.filename}.sha256`)}`)
 }
 
 main()

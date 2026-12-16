@@ -8,7 +8,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -37,6 +37,7 @@ const MIRRORED = [
   'styles.css',
   'index.html',
   'sw.js',
+  ...readdirSync(join(SITE,'content/pronunciation')).map(n => 'content/pronunciation/'+n),
 ]
 
 /** Build a throwaway source repo that mirrors the plugin's own assets. */
@@ -108,11 +109,11 @@ test('a file that differs only in the plugin counts as drift', () => {
 test('a file the two repos implement separately is a fork, not an error', () => {
   const source = makeSource()
   try {
-    writeFileSync(join(source, 'dist/app.js'), 'the source repo has its own app script\n')
+    writeFileSync(join(source, 'dist/env.js'), 'the source repo has its own platform adapter\n')
 
     const result = run(['--source', source])
     assert.equal(result.code, 0, 'a fork must not fail the run')
-    assert.match(result.stdout, /fork {2}app script/)
+    assert.match(result.stdout, /fork {2}platform adapter/)
     assert.match(result.stdout, /drift \(0\)/, 'a fork must not be counted as drift')
   } finally {
     rmSync(source, { recursive: true, force: true })
@@ -130,3 +131,18 @@ test('the command line is checked before anything is compared', () => {
   const result = run(['--nonsense'])
   assert.equal(result.code, 2, 'a bad argument must exit 2')
 })
+
+for (const filename of ['app.js', 'styles.css', 'index.html']) {
+  test('shared file cannot diverge: ' + filename, () => {
+    const source = makeSource()
+    try {
+      writeFileSync(join(source, 'dist', filename), 'changed upstream, plugin not regenerated')
+      const result = run(['--source', source])
+      assert.equal(result.code, 1)
+      assert.ok(result.stdout.includes(filename))
+      assert.match(result.stdout, /DRIFT/)
+    } finally {
+      rmSync(source, { recursive: true, force: true })
+    }
+  })
+}

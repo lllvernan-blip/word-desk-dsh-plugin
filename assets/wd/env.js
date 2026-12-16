@@ -3,7 +3,6 @@ const NEURAL = {
   dir: './audio-neural/',
   indexUrl: './audio-neural/index.json',
   index: null,
-  tried: false,
   indexLoading: null,
   urls: new Map(),
   loading: new Map()
@@ -13,14 +12,12 @@ let _wdCtx = {};
 
 function loadNeuralIndex() {
   if (NEURAL.index) return Promise.resolve(NEURAL.index);
-  if (NEURAL.tried) return Promise.resolve(null);
   if (!NEURAL.indexLoading) {
     NEURAL.indexLoading = fetch(NEURAL.indexUrl)
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null)
       .then((d) => {
         NEURAL.index = d;
-        NEURAL.tried = true;
         NEURAL.indexLoading = null;
         return d;
       });
@@ -34,9 +31,10 @@ function loadNeuralUrl(key) {
   const task = (async () => {
     const idx = await loadNeuralIndex();
     const slot = idx && idx.words ? idx.words[key] : null;
-    if (!slot || !slot.file) return null;
+    const file = Array.isArray(slot) ? 'words/' + key + '.mp3' : slot?.file;
+    if (!file) return null;
     try {
-      const res = await fetch(NEURAL.dir + slot.file);
+      const res = await fetch(NEURAL.dir + file);
       if (!res.ok) return null;
       const buf = await res.arrayBuffer();
       if (!buf || !buf.byteLength) return null;
@@ -109,11 +107,12 @@ function isAudioUrl(url) {
   }
 
   function injectPluginAssetsAndDom() {
+    document.querySelectorAll('[data-plugin-only]').forEach((note) => { note.hidden = false; });
     if (window.parent !== window) document.documentElement.classList.add('is-embedded');
     if (document.head && !document.querySelector('link[href*="scene.css"]')) {
       const link = document.createElement('link');
       link.rel = 'stylesheet';
-      link.href = './scene.css?v=2026.12.04.2';
+      link.href = './scene.css';
       document.head.appendChild(link);
     }
     const vp = document.querySelector('.view-practice');
@@ -122,13 +121,13 @@ function isAudioUrl(url) {
         <div class="home-route" aria-hidden="true">
           <span class="home-route-step">① 背今天的词</span>
           <span class="home-route-arrow">→</span>
-          <span class="home-route-step">② 进场景聊</span>
+          <span class="home-route-step">② 可选场景练习</span>
         </div>
         <div class="scene-review-holder" id="sceneReview" hidden></div>
         <div class="home-step-head home-step-head--practice">
           <span class="home-step-kicker">第一步</span>
           <h2 class="home-step-title">背今天的词</h2>
-          <p class="home-step-desc">选好词做完一轮；新词会自动归入场景，不用手动整理。</p>
+          <p class="home-step-desc">练完就可以休息。需要场景练习时，再选择用模型整理本轮单词。</p>
         </div>`);
       vp.insertAdjacentHTML('beforeend', `
         <div class="home-step-head home-step-head--scenes">
@@ -145,14 +144,14 @@ function isAudioUrl(url) {
       const details = document.createElement('details');
       details.className = 'picker-modes';
       details.id = 'pickerModes';
-      details.innerHTML = '<summary class="picker-modes-summary" id="pickerModesSummary">本轮：今日复习 · 英译中</summary>';
+      details.innerHTML = '<summary class="picker-modes-summary" id="pickerModesSummary">本轮：今日计划 · 英译中</summary>';
       actions.insertBefore(details, controls);
       details.appendChild(controls);
     }
     if (!sceneReadyPromise) {
       sceneReadyPromise = Promise.all([
         loadScript('/wd/bridge.js'),
-        loadScript('./scene.js?v=2026.12.04.2')
+        loadScript('./scene.js')
       ]);
     }
   }
@@ -181,11 +180,7 @@ function isAudioUrl(url) {
 
   window.__WD_ENV = {
     mode: 'plugin',
-    appVersion: '2026.12.03.7',
     defaultShowExamples: false,
-    listenFallbackNote: '当前队列没有可播放的发音，听音拼写不可用',
-    listenDisabledToast: '当前队列没有可播放的离线发音，已改为英译中',
-    cardGatedNote: '这个词没有可播放的发音，本次用文字练习。',
     clearShellOnWipe: true,
     bind(c) {
       _wdCtx = c;
@@ -215,7 +210,7 @@ function isAudioUrl(url) {
     onRenderPicker(plan, dirLabel) {
       const summary = document.getElementById('pickerModesSummary');
       if (summary) {
-        const scopeLabel = plan.kind === 'filter' ? '分类筛选' : plan.kind === 'review' ? '今日复习' : '全库';
+        const scopeLabel = plan.kind === 'filter' ? '分类筛选' : plan.kind === 'review' ? '今日计划' : '额外练习';
         summary.textContent = `本轮：${scopeLabel} · ${dirLabel}`;
       }
     },
@@ -239,10 +234,6 @@ function isAudioUrl(url) {
       try { return !!(window.WordDeskScenes && window.WordDeskScenes.hasUnsaved && window.WordDeskScenes.hasUnsaved()); } catch (e) { return false; }
     },
     hasIndex: () => !!NEURAL.index,
-    hasPlayableAudio: (word) => {
-      const key = _wdCtx.audioKey(typeof word === 'string' ? word : (word && word.word));
-      return !!(key && NEURAL.index && NEURAL.index.words && NEURAL.index.words[key]);
-    },
     loadIndex: loadNeuralIndex,
     loadUrlWithTimeout: (key, ms) => Promise.race([loadNeuralUrl(key), new Promise((r) => setTimeout(() => r(null), ms || 4000))]),
     prefetchAudio,
@@ -272,7 +263,6 @@ function isAudioUrl(url) {
       const legacy = (await caches.keys()).filter((n) => n.indexOf(AUDIO_CACHE_PREFIX) === 0);
       await Promise.all(legacy.map((n) => caches.delete(n)));
       window.__WD_ENV.clearMemoryAudio();
-      _wdCtx.AUDIO.els.clear();
       await _wdCtx.refreshAudioCacheStat();
       _wdCtx.toast('音频缓存已清理');
     },

@@ -80,3 +80,12 @@ SOFTWARE.
 - macOS `afconvert`、Python `audioop` — 用于解码参考音频与重采样
 
 插件分发内容只包含这些工具输出的 MP3 文件和元数据，不包含上述工具的代码或二进制。
+
+## 分义项发音试点
+
+以下四段为 Dvortygirl 自录的美国英语发音，各文件页明确标注 PD-self（作者发布至公共领域）。项目随附的是 Ogg Vorbis → MP3（24 kHz 单声道）的转码文件，独立于合成词音包；原文件和转码文件的 SHA-256 都在 [录音清单](./assets/wd/content/pronunciation/sources.json)。
+
+- record-noun-v1.mp3：[record-noun](https://commons.wikimedia.org/wiki/File:En-us-record-noun.ogg)
+- record-verb-v1.mp3：[record-verb](https://commons.wikimedia.org/wiki/File:En-us-record-verb.ogg)
+- read-present-v1.mp3：[read-present](https://commons.wikimedia.org/wiki/File:En-us-read.ogg)
+- read-past-v1.mp3：[read-past](https://commons.wikimedia.org/wiki/File:En-us-read-past.ogg)

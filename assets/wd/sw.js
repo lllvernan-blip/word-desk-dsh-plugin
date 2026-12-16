@@ -1,5 +1,5 @@
 /* 单词翻译练习台 · Service Worker（DSH 插件版） */
-const CACHE = 'wtp-shell-v85';
+const CACHE = 'wtp-shell-v90';
 const CORE = [
   './',
   './index.html',
@@ -18,6 +18,11 @@ const CORE = [
   './content/manifest.json',
   './content/roots.json',
   './content/sensitive.json',
+  './content/examples.json',
+  './content/pronunciation/read-past-v1.mp3',
+  './content/pronunciation/read-present-v1.mp3',
+  './content/pronunciation/record-noun-v1.mp3',
+  './content/pronunciation/record-verb-v1.mp3',
   './audio-neural/index.json'
 ];
 
@@ -74,6 +79,7 @@ self.addEventListener('fetch', (e) => {
   const isNetFirst = req.mode === 'navigate'
     || (req.headers.get('accept') || '').includes('text/html')
     || url.pathname.includes('/content/')
+    || /\/audio-neural\/index\.json$/.test(url.pathname)
     || /\/(app\.js|env\.js|styles\.css|scene\.js|scene\.css)$/.test(url.pathname);
   e.respondWith(isNetFirst ? networkFirst(req, e) : cacheFirst(req, e));
 });
