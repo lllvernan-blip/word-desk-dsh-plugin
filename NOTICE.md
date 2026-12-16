@@ -35,13 +35,17 @@ ECDICT 的 MIT 许可证要求保留版权声明和许可声明。完整 MIT 文
 
 - 来源：https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/ljspeech/high
 - MODEL_CARD 标注：en_US、单说话人、high 音质、22,050 Hz；Dataset License 为 **public domain**
-- 处理：22,050 Hz 单声道 → 24,000 Hz 单声道、48 kbps CBR MP3（LAME）；并按原 Edge 词音的 voiced RMS（约 0.108）做响度对齐。
+- 处理：22,050 Hz 单声道 → 24,000 Hz 单声道，由 LAME 转码成平均目标 18 kbps 的 MP3。
 
 ### 声库训练数据：LJ Speech Dataset
 
 - 地址：https://keithito.com/LJ-Speech-Dataset/
 - 许可证：**Public Domain**（依据 piper-voices 的 `MODEL_CARD`）
 - 说明：LJSpeech 的公共领域状态指的是训练数据集本身；声库模型文件的许可由发布方（piper-voices）决定，不因训练数据是公共领域而自动变为公共领域。完整来源与说明见 [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md)。
+
+### 分义项录音：Dvortygirl（4 条）
+
+`assets/wd/content/pronunciation/` 下的 `read-past-v1.mp3`、`read-present-v1.mp3`、`record-noun-v1.mp3`、`record-verb-v1.mp3` 由 Dvortygirl 自录，并在 Wikimedia Commons 各文件页以 **PD-self** 发布到公共领域；应用内的 MP3 是 Ogg Vorbis 转成 24 kHz 单声道 MP3。原文件和分发文件的 SHA-256 见 [录音清单](./assets/wd/content/pronunciation/sources.json)，逐条链接与许可原文见 [第三方许可](./THIRD_PARTY_LICENSES.md#分义项发音试点)。
 
 ## 三、不属于第三方、由本项目自行生成的部分
 
@@ -69,8 +73,3 @@ ECDICT 的 MIT 许可证要求保留版权声明和许可声明。完整 MIT 文
 ---
 
 如需联系或认为此处标注有遗漏、错误，请提 issue。
-
-
-## 分义项发音试点
-
-分义项的四段原录音由 Dvortygirl 自录，并由作者以 PD-self 声明发布到公共领域；应用内的 MP3 是 Ogg Vorbis 转码。具体文件、署名与来源见 [第三方许可 · 分义项发音试点](./THIRD_PARTY_LICENSES.md#分义项发音试点)。对应原文件和分发文件的摘要见 [录音清单](./assets/wd/content/pronunciation/sources.json)。
