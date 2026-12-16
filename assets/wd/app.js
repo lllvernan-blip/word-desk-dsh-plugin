@@ -11,7 +11,7 @@ const CONFIG = {
   contentUrl: './content/manifest.json',
   pageSize: 24,
   maxEvents: 1200,
-  version: '2026.12.16.3',
+  version: '2026.12.16.4',
   markReportUrl: ''
 };
 
@@ -1394,7 +1394,7 @@ function pickerPlan() {
   }
   if (pickerScope === 'library') {
     const { count } = libraryScopeCount();
-    return { kind: 'library', count, button: count ? '开始额外练习' : '没有可练的词', note: '不改变复习时间，也不计入学习进度' };
+    return { kind: 'library', count, button: count ? '开始额外练习' : '没有可练的词', note: '答过的词进复习计划，练多了后面到期量会涨' };
   }
   const { due, fresh, dueTotal } = dailyBatch();
   const count = due.length + fresh.length;
@@ -1446,7 +1446,7 @@ function startDrill(rootId) {
 }
 
 function pickerEmptyHTML(plan) {
-  if (plan?.completed) return '<b>今日计划已完成</b><p>到期后再来。想多练一轮可以切到「额外练习」，不会改变复习时间。</p>';
+  if (plan?.completed) return '<b>今日计划已完成</b><p>到期后再来。想多练一轮可以切到「额外练习」，答过的词也会排进复习计划，后面到期量会跟着涨。</p>';
   return filtersActive()
     ? `<b>这组条件没有命中词</b><p>去掉一个分类或清空条件即可。</p><div class="empty-actions"><button class="btn tiny" type="button" data-picker-action="clear-affix">清空分类</button><button class="btn tiny ghost" type="button" data-picker-action="clear-all">清空全部条件</button><button class="btn tiny ghost" type="button" data-picker-action="library">去词库导入词表</button></div>`
     : `<b>词库还没有可练的词</b><p>先导入词表或新增词条。</p><div class="empty-actions"><button class="btn tiny" type="button" data-picker-action="library">去词库导入或新增</button><button class="btn tiny ghost" type="button" data-picker-action="sample">载入示例词表</button></div>`;
@@ -2383,13 +2383,13 @@ function resultHTML(card) {
     : ok && card.recallOk === false
     ? verdictHTML('skip', '≈', '首答正确，但拼写还需再练。')
     : !ok
-    ? verdictHTML('bad', '×', `这次没${card.steps.includes('recall') ? '拼对' : '答对'}。正确答案是 <strong>${esc(w.word)}</strong>${session.scheduled === false ? '。' : '，已加入错题本。'}`)
+    ? verdictHTML('bad', '×', `这次没${card.steps.includes('recall') ? '拼对' : '答对'}。正确答案是 <strong>${esc(w.word)}</strong>，已加入错题本。`)
     : card.recallGrade === 'close'
       ? verdictHTML('skip', '≈', `意思对了，拼写差一点：你写的是 <strong>${esc(card.recallTyped || '')}</strong>，正确拼写 <strong>${esc(w.word)}</strong>。这次算难，拼写错误单独计数。`)
       : card.recallGrade === 'synonym'
         ? verdictHTML('good', '✓', `同义也算对：<strong>${esc(card.recallTyped || '')}</strong> 同样表示这个释义。这题的标准答案是 <strong>${esc(w.word)}</strong>，记不错。`)
-        : verdictHTML('good', '✓', `${card.steps.includes('recall') ? '拼写正确' : '答对了'}${session.scheduled === false ? '。' : `，本题记为 <strong>${card.rating === 2 ? '困难（拼写需再练）' : '不错'}</strong>。`}`);
-  return `<div class="reveal-anim">${verdict}${revealBoxHTML(w)}${rec ? `<p class="hint-line">下次复习：<b>${esc(dueText(rec.due))}</b></p>` : '<p class="hint-line">额外练习，不改变复习时间</p>'}<div class="action-row"><button class="btn primary" type="button" data-action="next-card">${session.index + 1 >= session.total ? '完成本轮' : '下一题'}</button><span class="spacer"></span><span class="hint-line kbd-hint">Enter 继续</span></div></div>`;
+        : verdictHTML('good', '✓', `${card.steps.includes('recall') ? '拼写正确' : '答对了'}，本题记为 <strong>${card.rating === 2 ? '困难（拼写需再练）' : '不错'}</strong>。`);
+  return `<div class="reveal-anim">${verdict}${revealBoxHTML(w)}${rec ? `<p class="hint-line">下次复习：<b>${esc(dueText(rec.due))}</b></p>` : ''}<div class="action-row"><button class="btn primary" type="button" data-action="next-card">${session.index + 1 >= session.total ? '完成本轮' : '下一题'}</button><span class="spacer"></span><span class="hint-line kbd-hint">Enter 继续</span></div></div>`;
 }
 
 function sessionFilterTags() {
@@ -2488,13 +2488,13 @@ function renderFinish() {
   setCounter($('progressMeta'), `本轮 ${s.total} 个词`);
   setCounter($('sessionStats'), '已结束');
   updateProgress(s.total, s.total, '本轮结束');
-  const hasScenes = ENV.mode === 'plugin' && s.scheduled !== false && s.answered > 0;
+  const hasScenes = ENV.mode === 'plugin' && s.answered > 0;
   const today = todaySnapshot(), isDaily = s.source === 'review';
   const remaining = isDaily ? buildQueue('review', 'all', false).length : 0;
   const mistakes = visibleMistakes().length, done = isDaily && !remaining;
   const heading = done ? '今日计划已完成' : '本轮练习结束';
   const outcome = s.answered ? `首答正确 ${s.correct} / ${s.answered} 个` : '这轮没有计分';
-  const note = s.scheduled === false ? '额外练习不改变复习时间。'
+  const note = s.source === 'library' ? '额外练习也照常排进了复习计划，后面到期的词会跟着变多。'
     : done ? '现在没有到期词或计划内的新词，可以休息了。'
     : isDaily ? (today.due ? `还有 ${today.due} 个词已到期，可以分一轮慢慢练。` : '到期词已练完，还可以学下一小组新词。')
     : '已为答过的词安排下次复习。';
@@ -2647,7 +2647,7 @@ function startSession(source, countOverride, opts) {
   stopSpeaking(); lastAudioKey = '';
   session = {
     source, drillRoot: o.drillRoot || '', reviewWords: Array.isArray(o.reviewWords) ? o.reviewWords : null,
-    countMode: count, scheduled: source !== 'library' && o.schedule !== false, direction: settings.direction === 'zh2en' ? 'zh2en' : 'en2zh',
+    countMode: count, direction: settings.direction === 'zh2en' ? 'zh2en' : 'en2zh',
     filtersSnapshot: snapshotFilters(), queue: words.map(makeCard), index: 0, total: words.length,
     correct: 0, answered: 0, streakNow: 0, bestStreak: 0, startedAt: Date.now(), finished: false
   };
@@ -2658,11 +2658,24 @@ function startSession(source, countOverride, opts) {
   if (replacing) toast(`已换成新的队列：${words.length} 词`);
 }
 
+let pendingExtraPractice = null;
+function askExtraPractice(run) {
+  pendingExtraPractice = run;
+  if ($('extraPracticeModal')) $('extraPracticeModal').hidden = false;
+  else { pendingExtraPractice = null; run(); }
+}
+function confirmExtraPractice() {
+  const run = pendingExtraPractice;
+  pendingExtraPractice = null;
+  if ($('extraPracticeModal')) $('extraPracticeModal').hidden = true;
+  if (run) run();
+}
 function startFromPicker() {
   const plan = pickerPlan();
   if (!plan.count) { toast(filtersActive() ? '当前条件没有命中词，换个条件或清空筛选' : '词库还没有可练的词'); return; }
   if (ENV.onStartPicker) ENV.onStartPicker();
-  startSession(plan.kind === 'filter' ? 'filter' : plan.kind === 'review' ? 'review' : 'library', plan.kind === 'library' ? settings.count : 'all');
+  if (plan.kind === 'library') { askExtraPractice(() => startSession('library', settings.count)); return; }
+  startSession(plan.kind === 'filter' ? 'filter' : 'review', 'all');
 }
 
 function openPickerForSession() {
@@ -2783,29 +2796,25 @@ function reviewOutcome(card, correct, grade) {
 function finishCard(card, correct, opts) {
   const o = opts || {}, now = Date.now(), key = card.word.lower, existing = srsMap[key];
   const { rating, firstCorrect, corrected, close } = reviewOutcome(card, correct, o.grade);
-  const persist = session.scheduled !== false;
-  let rec = null;
-  if (persist) {
-    rec = FSRS.schedule(existing || FSRS.empty(key), rating, now);
-    const isDrill = session.source === 'drill';
-    if (isDrill && !existing) rec.fromDrill = true;
-    if (rec.history?.length) {
-      const row = rec.history[rec.history.length - 1];
-      row.ms = card.guessMs || 0; row.correct = firstCorrect; row.corrected = corrected;
-    }
-    srsMap[key] = rec;
-    saveSrs(rec).catch(() => false);
-    const d = todayRec();
-    if (isDrill) d.drills = (d.drills || 0) + 1; else d.reviews = (d.reviews || 0) + 1;
-    d.answers = (d.answers || 0) + 1; if (firstCorrect) d.correct = (d.correct || 0) + 1;
-    if (!existing && !isDrill) d.newWords = (d.newWords || 0) + 1;
-    stats.answered = (stats.answered || 0) + 1; if (firstCorrect) stats.correct = (stats.correct || 0) + 1;
-    if (close) { d.spellErrors = (d.spellErrors || 0) + 1; stats.spellErrors = (stats.spellErrors || 0) + 1; }
-    saveStats();
-    if (rating === 3) removeWrong(key); else addWrong(card.word);
-    d.wrongTotal = wrongBook.length;
-    track('review_complete', { word: card.word.word, correct: firstCorrect, corrected, grade: o.grade || '', rating, ms: card.guessMs || 0, interval: rec.interval, state: rec.state });
+  const rec = FSRS.schedule(existing || FSRS.empty(key), rating, now);
+  const isDrill = session.source === 'drill';
+  if (isDrill && !existing) rec.fromDrill = true;
+  if (rec.history?.length) {
+    const row = rec.history[rec.history.length - 1];
+    row.ms = card.guessMs || 0; row.correct = firstCorrect; row.corrected = corrected;
   }
+  srsMap[key] = rec;
+  saveSrs(rec).catch(() => false);
+  const d = todayRec();
+  if (isDrill) d.drills = (d.drills || 0) + 1; else d.reviews = (d.reviews || 0) + 1;
+  d.answers = (d.answers || 0) + 1; if (firstCorrect) d.correct = (d.correct || 0) + 1;
+  if (!existing && !isDrill) d.newWords = (d.newWords || 0) + 1;
+  stats.answered = (stats.answered || 0) + 1; if (firstCorrect) stats.correct = (stats.correct || 0) + 1;
+  if (close) { d.spellErrors = (d.spellErrors || 0) + 1; stats.spellErrors = (stats.spellErrors || 0) + 1; }
+  saveStats();
+  if (rating === 3) removeWrong(key); else addWrong(card.word);
+  d.wrongTotal = wrongBook.length;
+  track('review_complete', { word: card.word.word, correct: firstCorrect, corrected, grade: o.grade || '', rating, ms: card.guessMs || 0, interval: rec.interval, state: rec.state });
   session.answered += 1;
   if (firstCorrect) { session.correct += 1; session.streakNow += 1; session.bestStreak = Math.max(session.bestStreak, session.streakNow); }
   else session.streakNow = 0;
@@ -2860,10 +2869,14 @@ function restartSession() {
     if (!w || isHiddenWord(w)) { toast('这个词已不在练习范围里，不再重练'); return; }
     startSessionForWord(w); return;
   }
-  const { source, countMode, drillRoot, reviewWords, scheduled } = session;
+  const { source, countMode, drillRoot, reviewWords } = session;
+  if (source === 'review' && !buildQueue('review', 'all', false).length) { stopSpeaking(); session = null; renderAll(); showView('practice'); return; }
+  if (source === 'library') {
+    askExtraPractice(() => { stopSpeaking(); session = null; startSession('library', countMode); });
+    return;
+  }
   stopSpeaking(); session = null;
-  if (source === 'review' && !buildQueue('review', 'all', false).length) { renderAll(); showView('practice'); return; }
-  startSession(source, countMode, { drillRoot, reviewWords, schedule: scheduled });
+  startSession(source, countMode, { drillRoot, reviewWords });
 }
 
 function closeSession() {
@@ -3607,7 +3620,7 @@ function bindEvents() {
     if (chip) { startDrill(chip.dataset.root); return; }
     const act = e.target.closest('[data-root-action]');
     if (act && act.dataset.rootAction === 'library') { showView('library'); openImportModal(); }
-    else if (act && act.dataset.rootAction === 'all') startSession('library', settings.count);
+    else if (act && act.dataset.rootAction === 'all') askExtraPractice(() => startSession('library', settings.count));
   });
   onClick('loadMoreBtn', () => { libLimit += CONFIG.pageSize; renderLibrary(); });
   onClick('libraryGrid', (e) => {
@@ -3699,6 +3712,8 @@ function bindEvents() {
   onClick('importBackupBtn', () => $('backupInput').click());
   on('backupInput', 'change', (e) => handleBackupFile(e.target.files && e.target.files[0]));
   bindModalClose('backupModal', ['closeBackupModal', 'backupCancel'], () => { pendingBackup = null; });
+  bindModalClose('extraPracticeModal', ['closeExtraPractice', 'extraPracticeCancel'], () => { pendingExtraPractice = null; });
+  onClick('extraPracticeConfirm', confirmExtraPractice);
   onClick('backupConfirm', async () => {
     if (!pendingBackup) return;
     const b = pendingBackup; pendingBackup = null; $('backupModal').hidden = true; $('backupConfirm').disabled = true;
@@ -3737,8 +3752,8 @@ function bindEvents() {
         else closeFilterModal(false);
         return;
       }
-      for (const id of ['settingsModal', 'pasteModal', 'importModal', 'backupModal']) {
-        if ($(id) && !$(id).hidden) { $(id).hidden = true; if (id === 'backupModal') pendingBackup = null; return; }
+      for (const id of ['settingsModal', 'pasteModal', 'importModal', 'backupModal', 'extraPracticeModal']) {
+        if ($(id) && !$(id).hidden) { $(id).hidden = true; if (id === 'backupModal') pendingBackup = null; if (id === 'extraPracticeModal') pendingExtraPractice = null; return; }
       }
     }
     if (!session || e.isComposing || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -3746,7 +3761,7 @@ function bindEvents() {
     // 选项按钮上按 Enter 应当是提交当前选择，不是再点一次这个选项
     const fromChoice = e.key === 'Enter' && e.target?.closest?.('[data-choice]');
     if (e.key === 'Enter' && e.target?.closest?.('button, a[href], summary, [role="button"]') && !fromChoice) return;
-    const modalOpen = ['settingsModal', 'wordModal', 'importModal', 'filterModal', 'pasteModal', 'backupModal', 'privacyModal'].some((id) => $(id) && !$(id).hidden);
+    const modalOpen = ['settingsModal', 'wordModal', 'importModal', 'filterModal', 'pasteModal', 'backupModal', 'privacyModal', 'extraPracticeModal'].some((id) => $(id) && !$(id).hidden);
     if (modalOpen && e.target && e.target.id !== 'guessInput' && e.target.id !== 'recallInput') return;
     const tag = e.target && e.target.tagName;
     if ((tag === 'INPUT' && e.target.id !== 'guessInput' && e.target.id !== 'recallInput') || tag === 'TEXTAREA' || tag === 'SELECT') return;
