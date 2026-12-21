@@ -2,6 +2,46 @@
 
 Word Desk 是 DeepSeek Harness（DSH）的背单词 + 场景对话插件：在 DSH 内以同源 iframe 打开 Word Desk 静态站点，通过一次性令牌的 LLM 桥接，实现场景练习与多轮对话。
 
+## 系统架构
+
+```mermaid
+flowchart LR
+    subgraph SITE["独立网页源仓 (site/dist)"]
+        S_UI["共享核心 (app.js / index.html / styles.css)"]
+        S_MEDIA["分义项录音 (content/pronunciation)"]
+    end
+
+    subgraph DSH_CLIENT["DSH 浏览器半 (lib/client.js)"]
+        ENTRY["三入口挂载 (右侧栏 / 顶栏 / 左侧栏整页)"]
+        IFRAME["同源 iframe (/wd/)"]
+        PROXY["postMessage 与 /wd-bridge 代理"]
+    end
+
+    subgraph WD_WEB["练习站前端 (assets/wd)"]
+        BRIDGE_JS["/wd/bridge.js (一次性令牌注入)"]
+        SCENE["场景层 (env.js / scene.js)"]
+        SW["Service Worker 离线缓存"]
+    end
+
+    subgraph DSH_HOST["DSH Host 半 (lib/index.js)"]
+        STATIC["静态路由 /wd/* + 分片切片音频 (100 个 pack-slim)"]
+        TOKEN["令牌签发与单次消费轮换"]
+        ROUTE["三级模型路由 (插件配置 -> 宿主默认 -> 首个可用)"]
+        LLM["ctx.llm.stream"]
+    end
+
+    S_UI -. "sync-plugin.mjs + mirror-hashes.json 镜像同步" .-> WD_WEB
+    S_MEDIA -. "check-drift.mjs 跨仓漂移检查" .-> WD_WEB
+    ENTRY --> IFRAME
+    IFRAME --> WD_WEB
+    STATIC --> IFRAME
+    TOKEN --> BRIDGE_JS
+    SCENE --> BRIDGE_JS
+    BRIDGE_JS -- "postMessage (ask / cancel)" --> PROXY
+    PROXY -- "RPC (/wd-bridge)" --> TOKEN
+    TOKEN --> ROUTE --> LLM
+```
+
 ## 安装
 
 先看你属于哪种机器，再往下走：
