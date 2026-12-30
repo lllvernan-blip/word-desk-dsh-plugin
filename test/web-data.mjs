@@ -37,6 +37,19 @@ test('both builtin lists parse and keep the size their headers claim', () => {
   assert.equal(core.length, 3000, 'the core list is documented as the ECDICT top 3000')
 })
 
+test('core rows keep corrected glosses for still/mean and retain noise entries for lookup', () => {
+  const byWord = new Map(core.map((line) => [head(line).toLowerCase(), line.split('|')]))
+  const still = byWord.get('still')
+  const mean = byWord.get('mean')
+  assert.ok(still && still.length === CORE_COLUMNS)
+  assert.ok(still[1].includes('仍然') && still[1].includes('静止的'), 'still should carry primary glosses')
+  assert.ok(mean && mean.length === CORE_COLUMNS)
+  assert.ok(mean[1].includes('意思是') && mean[1].includes('打算'), 'mean should carry primary glosses')
+  for (const w of ['erm', 'john', 'david', 'paul', 'george', 'peter']) {
+    assert.ok(byWord.has(w), w + ' must remain in RAW_CORE_WORDS for lookup/audio/SRS continuity')
+  }
+})
+
 test('every curated row has exactly 6 columns', () => {
   const bad = words.filter((line) => line.split('|').length !== WORD_COLUMNS)
   assert.deepEqual(bad.slice(0, 5), [], 'rows with a wrong column count')

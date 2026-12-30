@@ -2,7 +2,7 @@
 
 本插件随附的词库、音频和构建流程中使用了以下第三方成果。逐项列明来源、许可证和用途；凡不属于本插件自有的部分，版权归原作者。
 
-`assets/wd/` 是从 Word Desk 网页版原样带入的静态站点，词库与音频的第三方来源与原作者一致，下列路径已按本仓库结构调整。
+`assets/wd/` 最初从 Word Desk 网页版带入，此后两边已各自演进：页面、样式、主程序、分义项录音与 `NOTICE.md` 与网页仓保持同步，插件特有能力（场景对话、神经语音分片与宿主桥接）独立维护。下列路径按本仓库结构列示。
 
 ## 一、随插件分发的第三方数据
 
@@ -12,7 +12,7 @@
 - 地址：https://github.com/skywind3000/ECDICT
 - 许可证：MIT License，Copyright (c) 2025 Linwei（已核对仓库 LICENSE 原文）
 - 本项目用到的部分：
-  - `assets/wd/words-core.js` — 内置核心词库，取自 ECDICT 快照 `d1ecbdf9ee2b920afb6f430ca6b6bb9f`（770,611 行），选词口径为 frq/bnc 最小非零排名
+  - `assets/wd/words-core.js` — 内置核心词库，取自 ECDICT 快照 `d1ecbdf9ee2b920afb6f430ca6b6bb9f`（770,611 行），选词口径为 frq/bnc 最小非零排名；另含手改备忘记录的词缀清空与 `still` / `mean` 主释义校正
   - `assets/wd/content/words-extra.json` — 8 个补充词条（anti- / bi- / semi- / super- / tele- / non- / pre- / trans- 各一词）；释义、音标、词频与考试标签沿用 ECDICT 字段，词缀与 `affixConfidence` 由本项目切分生成
   - 单词的中文释义、音标、词性、BNC/当代语料库词频、考试标签，均来自 ECDICT
 

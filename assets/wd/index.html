@@ -259,6 +259,7 @@
       <div class="modal-head"><h3 id="settingsModalTitle">练习设置</h3><button class="modal-close" id="closeSettingsModal" type="button" aria-label="关闭">×</button></div>
       <div class="settings-grid">
         <div class="setup-field"><span class="field-label">猜义方式</span><div class="seg" id="answerSeg" role="group" aria-label="猜义方式"><button type="button" data-answer="choice" class="active">四选一</button><button type="button" data-answer="input">自己输入</button></div></div>
+        <div class="setup-field"><span class="field-label">新词顺序</span><div class="seg" id="newWordOrderSeg" role="group" aria-label="新词顺序"><button type="button" data-order="curated" class="active">精选词缀优先</button><button type="button" data-order="freq">高频基础优先</button></div></div>
         <label class="field"><span>今日每轮</span><select id="reviewBatchSelect" aria-label="今日每轮题量"><option value="5">5 词</option><option value="10">10 词</option></select></label>
         <label class="field"><span>额外练习题量</span><select id="countSelect" aria-label="题量"><option value="10">10 题</option><option value="20">20 题</option><option value="all">全部</option></select></label>
         <label class="field"><span>每日新词上限</span><input type="number" id="dailyNewInput" min="0" max="15" step="1" inputmode="numeric" aria-label="每日新词上限" /></label>
@@ -325,6 +326,7 @@
         <p><b>怎么删：</b>下方「清除本机全部数据」，或在浏览器设置里清除本站点数据；清除后进度不可恢复，内置词库仍在。已下载的词包与发音缓存也会清除。<span data-plugin-only hidden>插件还会清除离线外壳，首次打开需要联网重新缓存。</span></p>
         <p><b>备份：</b>进度页「导出本地备份」生成一个 JSON 文件，换设备时用「从备份恢复」。</p>
         <p><b>埋点：</b>只记录打开、开局、导入等关键事件，最多保留 <span id="privacyMaxEvents">1200</span> 条；匿名，无账号或设备标识。</p>
+        <p><b>开源声明：</b>词库、音频与第三方许可详情见 <a class="footer-link" href="./NOTICE.md" target="_blank" rel="noopener">NOTICE.md</a>。</p>
         <p class="hint-line" id="privacyStorage">离线缓存版本：读取中…</p>
       </div>
       <div class="form-actions"><button class="btn ghost" id="clearDataBtn" type="button">清除本机全部数据</button><button class="btn primary" id="privacyDone" type="button">知道了</button></div>
@@ -335,6 +337,7 @@
     <span>进度与记录存本机，清除站点数据会丢失；插件场景对话内容会发给 DSH 模型服务。进度页可导出本地备份。</span>
     <span id="offlineNote"></span>
     <button class="footer-link" id="privacyOpenBtn" type="button">数据与隐私</button>
+    <a class="footer-link" href="./NOTICE.md" target="_blank" rel="noopener">开源声明</a>
     <span class="app-version" id="appVersion"></span>
   </footer>
 </div>

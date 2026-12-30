@@ -214,6 +214,13 @@ function isAudioUrl(url) {
         summary.textContent = `本轮：${scopeLabel} · ${dirLabel}`;
       }
     },
+    onSessionFinish(s) {
+      try {
+        if (s && s.answered > 0 && s.source === 'sceneReview' && window.WordDeskScenes && typeof window.WordDeskScenes.clearReview === 'function') {
+          window.WordDeskScenes.clearReview((s.queue || []).map((c) => (c && c.word ? c.word.word : '')).filter(Boolean));
+        }
+      } catch (e) { console.error('[word-desk] 清理场景复习队列失败', e); }
+    },
     onRenderFinish(s) {
       const mountEl = document.getElementById('sceneMount');
       if (!mountEl) return;
@@ -221,9 +228,6 @@ function isAudioUrl(url) {
         if (window.WordDeskScenes && typeof window.WordDeskScenes.mount === 'function') {
           const words = (s.queue || []).map((c) => (c && c.word ? { word: c.word.word, zh: (c.word.meanings || []).join('；') } : null)).filter(Boolean);
           window.WordDeskScenes.mount({ container: mountEl, batchKey: `${s.startedAt}:${s.total}:${s.source}`, words });
-        }
-        if (s.source === 'sceneReview' && window.WordDeskScenes && typeof window.WordDeskScenes.clearReview === 'function') {
-          window.WordDeskScenes.clearReview((s.queue || []).map((c) => (c && c.word ? c.word.word : '')).filter(Boolean));
         }
       } catch (e) { console.error('[word-desk] 场景对话练习挂载失败', e); }
     },

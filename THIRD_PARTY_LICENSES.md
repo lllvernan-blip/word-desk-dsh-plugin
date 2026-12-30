@@ -14,7 +14,7 @@
 本仓库使用 ECDICT 的部分：
 
 - `assets/wd/words-core.js` — 内置核心词库（ECDICT 快照 `d1ecbdf9ee2b920afb6f430ca6b6bb9f`）
-- `assets/wd/content/words-extra.json` — 按 ECDICT `tag` 字段切分的扩展词库
+- `assets/wd/content/words-extra.json` — 8 个补充词条（`anti-` / `bi-` / `semi-` / `super-` / `tele-` / `non-` / `pre-` / `trans-` 各一词）；释义、音标、词频与考试标签沿用 ECDICT 字段，词缀与 `affixConfidence` 由本项目切分生成
 - 单词的中文释义、音标、词性、BNC/当代语料库词频、考试标签
 
 ### ECDICT MIT 许可全文

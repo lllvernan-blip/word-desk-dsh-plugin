@@ -29,6 +29,7 @@ const MIRRORED = [
   'content/manifest.json',
   'roots-data.js',
   'manifest.webmanifest',
+  'NOTICE.md',
   'icons/icon-192.png',
   'icons/icon-512.png',
   'icons/icon-maskable-512.png',

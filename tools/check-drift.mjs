@@ -20,6 +20,7 @@ const COPY_FILES = [
   { label: 'sensitive word list', file: 'content/sensitive.json' },
   { label: 'extra core words', file: 'content/words-extra.json' },
   { label: 'PWA manifest', file: 'manifest.webmanifest' },
+  { label: 'third-party notice', file: 'NOTICE.md' },
   { label: 'icon 192', file: 'icons/icon-192.png' },
   { label: 'icon 512', file: 'icons/icon-512.png' },
   { label: 'maskable icon', file: 'icons/icon-maskable-512.png' },

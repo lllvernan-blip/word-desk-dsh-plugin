@@ -11,7 +11,7 @@ const CONFIG = {
   contentUrl: './content/manifest.json',
   pageSize: 24,
   maxEvents: 1200,
-  version: '2026.12.31.1',
+  version: '2026.12.31.2',
   markReportUrl: ''
 };
 
@@ -862,9 +862,41 @@ const BUILTIN = (() => {
   });
   return list;
 })();
+const CURATED_WORD_KEYS = new Set(RAW_WORDS.map((line) => normalizeEnglish(String(line || '').split('|')[0])).filter(Boolean));
+const isCuratedWord = (w) => !!(w && (w.origin === 'builtin' || w.origin === 'remote') && CURATED_WORD_KEYS.has(w.lower));
+// 无考试标签的明显噪音词/常见人名（仅在 dailyBatch 选新词时降权置后，不从词库删除）
+const DEMOTED_NOISE_WORDS = new Set([
+  'erm', 'mhm',
+  'john', 'david', 'paul', 'george', 'richard', 'michael', 'william',
+  'henry', 'mary', 'edward', 'ian', 'alan', 'stephen', 'jones',
+  'andrew', 'brian', 'chris', 'anne', 'steve'
+]);
+const isDemotedWord = (w) => DEMOTED_NOISE_WORDS.has(wordKey(w));
+const EN_COLLATOR = (typeof Intl !== 'undefined' && typeof Intl.Collator === 'function') ? new Intl.Collator('en') : null;
+const PLAIN_ASCII_RE = /^[a-z]+$/;
+function sortWordsEn(words) {
+  if (!words.length) return words;
+  const compareFallback = EN_COLLATOR
+    ? (a, b) => EN_COLLATOR.compare(a.word, b.word)
+    : (a, b) => a.word.localeCompare(b.word, 'en');
+  const decorated = new Array(words.length);
+  let allPlain = true;
+  for (let i = 0; i < words.length; i++) {
+    const w = words[i];
+    const plain = w.word === w.lower && PLAIN_ASCII_RE.test(w.lower);
+    if (!plain) allPlain = false;
+    decorated[i] = [w, plain];
+  }
+  if (allPlain) return words.sort((a, b) => (a.lower < b.lower ? -1 : a.lower > b.lower ? 1 : 0));
+  decorated.sort((a, b) => (a[1] && b[1]
+    ? (a[0].lower < b[0].lower ? -1 : a[0].lower > b[0].lower ? 1 : 0)
+    : compareFallback(a[0], b[0])));
+  for (let i = 0; i < words.length; i++) words[i] = decorated[i][0];
+  return words;
+}
 
 let settings = {
-  libMode: 'all', direction: 'en2zh', answerType: 'choice', count: '10',
+  libMode: 'all', newWordOrder: 'curated', direction: 'en2zh', answerType: 'choice', count: '10',
   shuffle: true, dailyNew: 10, reviewBatch: 5, endpoint: '', report: false, listenRate: 1,
   haptic: true, includeSpell: true, showExamples: !!ENV.defaultShowExamples
 };
@@ -1043,7 +1075,7 @@ function library() {
   if (settings.libMode !== 'builtin') {
     userWords.forEach((w) => { if (!isHiddenWord(w)) list.set(w.lower, w); });
   }
-  libCache = Array.from(list.values()).sort((a, b) => a.word.localeCompare(b.word, 'en'));
+  libCache = sortWordsEn(Array.from(list.values()));
   libCache.index = list;
   return libCache;
 }
@@ -1301,6 +1333,7 @@ async function loadState() {
     if (!Number.isFinite(r.step)) { r.step = 0; touched = true; }
   }
   if (!daily[dateKey()]) daily[dateKey()] = { answers: 0, correct: 0, reviews: 0, newWords: 0, wrongAdded: 0, wrongTotal: wrongBook.length };
+  if (typeof invalidateLib === 'function') invalidateLib();
   if (touched) { try { await DB.putMany('srs', Object.values(srsMap)); } catch (e) { toastSaveFail(); } }
 }
 
@@ -1775,7 +1808,7 @@ async function exportProgress() {
 function sanitizeBackupSettings(raw) {
   const src = isPlainObject(raw) ? raw : {};
   const merged = Object.assign({}, settings);
-  ['direction', 'answerType', 'count', 'dailyNew', 'reviewBatch', 'listenRate', 'shuffle', 'haptic', 'includeSpell', 'showExamples', 'report', 'endpoint', 'libMode'].forEach((k) => {
+  ['direction', 'answerType', 'count', 'dailyNew', 'reviewBatch', 'listenRate', 'shuffle', 'haptic', 'includeSpell', 'showExamples', 'report', 'endpoint', 'libMode', 'newWordOrder'].forEach((k) => {
     if (Object.prototype.hasOwnProperty.call(src, k)) merged[k] = src[k];
   });
   if (!['en2zh', 'zh2en'].includes(merged.direction)) merged.direction = 'en2zh';
@@ -1796,6 +1829,7 @@ function sanitizeBackupSettings(raw) {
     } catch (e) { merged.endpoint = ''; }
   } else merged.endpoint = '';
   merged.libMode = ['all', 'builtin', 'user'].includes(merged.libMode) ? merged.libMode : 'all';
+  merged.newWordOrder = ['curated', 'freq'].includes(merged.newWordOrder) ? merged.newWordOrder : (['curated', 'freq'].includes(settings.newWordOrder) ? settings.newWordOrder : 'curated');
   return merged;
 }
 
@@ -1973,6 +2007,7 @@ async function applyBackup(b) {
   if (hadDraft && (await scenes.flush()) === false) throw new Error('场景草稿尚未保存，请先导出备份');
   const note = await DB.writeScope((storage) => applyBackupWrites(b, storage, hadDraft));
   track('backup_import_ok', { userWords: (b.userWords || []).length, srs: (b.srs || []).length });
+  if ($('contentStatus')) { pruneFilters(); renderAll(); }
   toast('恢复完成，页面即将重载' + (note ? '。' + note : ''));
   setTimeout(() => location.reload(), 300);
 }
@@ -2061,6 +2096,7 @@ async function applyBackupWrites(b, DB, hadDraft) {
   if (kv.pasteList) pasteList = kv.pasteList;
   if (kv.markLog) markLog = kv.markLog;
   if (kv.markReportAt) markReportAt = kv.markReportAt;
+  if (typeof invalidateLib === 'function') invalidateLib();
   if (kv[sceneKey]) {
     let info;
     try { info = await scenes.reloadStore(true); } catch (e) {}
@@ -2199,8 +2235,13 @@ function dailyBatch(now = Date.now()) {
   const quota = Math.max(0, settings.dailyNew - countTodayNew());
   const newCount = Math.max(0, Math.min(max - dueWords.length, quota, due.length ? 2 : max));
   const freq = (w) => Number(w.freqRank) > 0 ? Number(w.freqRank) : Infinity;
+  const curatedFirst = settings.newWordOrder !== 'freq';
   const fresh = newCount ? lib.filter((w) => !srsMap[w.lower])
-    .sort((a,b) => Number(b.origin === 'user') - Number(a.origin === 'user') || freq(a) - freq(b))
+    .sort((a, b) =>
+      Number(b.origin === 'user') - Number(a.origin === 'user') ||
+      Number(isDemotedWord(a)) - Number(isDemotedWord(b)) ||
+      (curatedFirst ? Number(isCuratedWord(b)) - Number(isCuratedWord(a)) : 0) ||
+      freq(a) - freq(b))
     .slice(0, newCount) : [];
   return { due: dueWords, fresh, dueTotal: due.length };
 }
@@ -2546,19 +2587,26 @@ function distractorScore(cand, correct) {
   if (correct.freqRank && cand.freqRank) { const d = Math.abs(correct.freqRank - cand.freqRank); s += d < 500 ? 18 : d < 2000 ? 11 : d < 5000 ? 5 : 0; }
   return s + Math.max(0, 10 - Math.abs(correct.word.length - cand.word.length)) + Math.random() * 2;
 }
+function choiceTextFor(w, dir) {
+  if (dir === 'en2zh') return String((w && w.meanings && w.meanings[0]) || '').trim();
+  return String((w && w.word) || '').trim();
+}
 function buildChoices(card) {
-  const dir = card.dir, correct = card.word, correctText = dir === 'en2zh' ? correct.meanings.join('；') : correct.word;
+  const dir = card.dir, correct = card.word, correctText = choiceTextFor(correct, dir);
+  if (!correctText) { card.choices = []; card.method = 'input'; return; }
   const seen = new Set([dir === 'en2zh' ? normalizeChinese(correctText) : normalizeEnglish(correctText)]);
   const best = [];
   for (const w of library()) {
     if (w.lower === correct.lower || !isDistractorSafe(w)) continue;
-    const text = dir === 'en2zh' ? (w.meanings[0] || '') : w.word;
+    const text = choiceTextFor(w, dir);
     const norm = text ? (dir === 'en2zh' ? normalizeChinese(text) : normalizeEnglish(text)) : '';
     if (!norm || seen.has(norm) || best.some((b) => b.norm === norm)) continue;
     const score = distractorScore(w, correct);
     if (best.length === 3 && score <= best[2].score) continue;
     if (meaningsOverlap(w, correct) || spellingTooClose(w.word, correct.word)) continue;
-    best.push({ text, norm, score });
+    if (dir === 'en2zh' && best.some((b) => meaningsOverlap(w, b.word))) continue;
+    if (dir === 'zh2en' && gradeEnglish(correct, text).level !== 'wrong') continue;
+    best.push({ text, norm, score, word: w });
     best.sort((a, b) => b.score - a.score);
     if (best.length > 3) best.pop();
   }
@@ -2823,6 +2871,12 @@ function finishCard(card, correct, opts) {
   renderSession();
 }
 
+function notifySessionFinish(s) {
+  if (!s || s._finishNotified) return;
+  s._finishNotified = true;
+  if (ENV.onSessionFinish) ENV.onSessionFinish(s);
+}
+
 function nextCard() {
   if (!session) return;
   stopSpeaking();
@@ -2830,6 +2884,7 @@ function nextCard() {
   if (session.index >= session.queue.length) {
     session.finished = true;
     track('session_complete', { source: session.source, total: session.total, correct: session.correct, answered: session.answered, ms: Date.now() - session.startedAt });
+    notifySessionFinish(session);
     renderFinish();
     return;
   }
@@ -2848,7 +2903,10 @@ function blockCurrentWord() {
     return true;
   });
   session.queue = kept; session.total = kept.length; session.index = Math.max(0, idx - removedBefore); sessionEditing = false; card.blocked = true;
-  if (!kept.length || session.index >= kept.length) session.finished = true;
+  if (!kept.length || session.index >= kept.length) {
+    session.finished = true;
+    notifySessionFinish(session);
+  }
   renderSession();
   const before = wrongBook.length;
   wrongBook = wrongBook.filter((x) => String(x.word || '').toLowerCase() !== lower);
@@ -2905,9 +2963,11 @@ function showView(name, opts = {}) {
   });
   if (opts.scroll !== false) window.scrollTo({ top: 0, behavior: motionReduced() ? 'auto' : 'smooth' });
   if (name === 'practice') {
-    if (!session || sessionEditing) renderPractice();
+    if (!session || sessionEditing) {
+      renderPractice();
+      if (ENV.onPracticeView) ENV.onPracticeView();
+    }
     renderSession();
-    if (ENV.onPracticeView) ENV.onPracticeView();
   } else if (name === 'library') renderLibrary();
   else { renderWrong(); renderStats(); }
 }
@@ -3058,6 +3118,7 @@ async function mergeImported(list, format) {
     }
     await store.putMany('userWords', [...changed.values()]);
     userWords = [...merged.values()];
+    invalidateLib();
   });
   libLimit = Math.max(libLimit, CONFIG.pageSize);
   renderAll();
@@ -3260,6 +3321,7 @@ async function changeWordList(change) {
   let message;
   try { message = await DB.writeScope(change); }
   catch (e) { toastSaveFail([], e); return; }
+  invalidateLib();
   renderAll();
   toast(message);
 }
@@ -3298,7 +3360,8 @@ function syncQuickFilterUI() {
     .forEach(([id, key]) => { const el = $(id); if (el && el.value !== (filters[key] || '')) el.value = filters[key] || ''; });
 }
 function syncSettingsUI() {
-  [['#libModeSeg button', 'mode', settings.libMode], ['#directionSeg button', 'dir', settings.direction],
+  [['#libModeSeg button', 'mode', settings.libMode], ['#newWordOrderSeg button', 'order', settings.newWordOrder === 'freq' ? 'freq' : 'curated'],
+    ['#directionSeg button', 'dir', settings.direction],
     ['#answerSeg button', 'answer', settings.answerType], ['#scopeSeg button', 'scope', pickerScope]]
     .forEach(([sel, attr, val]) => document.querySelectorAll(sel).forEach((b) => b.classList.toggle('active', b.dataset[attr] === val)));
   $('countSelect').value = settings.count; if ($('reviewBatchSelect')) $('reviewBatchSelect').value = settings.reviewBatch; $('dailyNewInput').value = settings.dailyNew; $('shuffleToggle').checked = !!settings.shuffle;
@@ -3308,7 +3371,7 @@ function syncSettingsUI() {
   if ($('pickerCount')) renderPickerState();
   syncPronunciationRate();
 }
-function renderAll() { invalidateLib(); renderHeader(); renderPractice(); renderLibrary(); renderWrong(); renderStats(); renderSession(); buildFilterOptions(); syncPasteEntry(); }
+function renderAll() { renderHeader(); renderPractice(); renderLibrary(); renderWrong(); renderStats(); renderSession(); buildFilterOptions(); syncPasteEntry(); }
 function clearAllFilters() { filters = { q: '', pos: '', letter: '', prefixes: new Set(), suffixes: new Set(), roots: new Set(), affixQ: '' }; libLimit = CONFIG.pageSize; syncQuickFilterUI(); renderAll(); }
 function clearAllTags() { filters.prefixes.clear(); filters.suffixes.clear(); filters.roots.clear(); libLimit = CONFIG.pageSize; renderChips(); renderPickerState(); renderLibrary(); }
 function toggleAffix(token, type) {
@@ -3324,13 +3387,21 @@ function restoreFilters(snap) {
   libLimit = CONFIG.pageSize; syncQuickFilterUI();
 }
 function pruneFilters() {
-  const preSet = new Set(), sufSet = new Set(), rootSet = new Set();
-  library().forEach((w) => { w.prefixes.forEach((t) => preSet.add(t)); w.suffixes.forEach((t) => sufSet.add(t)); const rid = wordRootId(w); if (rid) rootSet.add(rid); });
+  const preSet = new Set(), sufSet = new Set(), rootSet = new Set(), posSet = new Set(), letterSet = new Set();
+  library().forEach((w) => {
+    w.prefixes.forEach((t) => preSet.add(t));
+    w.suffixes.forEach((t) => sufSet.add(t));
+    w.pos.forEach((p) => posSet.add(p));
+    if (w.word) letterSet.add(w.word[0].toLowerCase());
+    const rid = wordRootId(w); if (rid) rootSet.add(rid);
+  });
   Array.from(filters.prefixes).forEach((t) => { if (!preSet.has(t)) filters.prefixes.delete(t); });
   Array.from(filters.suffixes).forEach((t) => { if (!sufSet.has(t)) filters.suffixes.delete(t); });
   Array.from(filters.roots).forEach((t) => { if (!rootSet.has(t)) filters.roots.delete(t); });
+  if (filters.pos && !posSet.has(filters.pos)) filters.pos = '';
+  if (filters.letter && !letterSet.has(filters.letter)) filters.letter = '';
 }
-function setLibMode(mode) { settings.libMode = mode; saveSettings(); pruneFilters(); libLimit = CONFIG.pageSize; invalidateLib(); syncSettingsUI(); renderAll(); }
+function setLibMode(mode) { settings.libMode = mode; saveSettings(); invalidateLib(); pruneFilters(); libLimit = CONFIG.pageSize; syncSettingsUI(); renderAll(); }
 
 /* ---------- 词根与远端内容热更新 ---------- */
 let rootsInfo = { source: 'builtin', version: '' };
@@ -3378,7 +3449,7 @@ async function refreshRemoteContent() {
         });
       } catch (e) {}
     }
-    if (!collected.length) return;
+    if (!collected.length) { if (rootsChanged) renderAll(); return; }
     const prevSource = contentInfo.source, prevVersion = contentInfo.version;
     const fetchedAt = new Date().toISOString();
     await DB.put('kv', { key: 'content', value: { version: man.version, fetchedAt, words: collected } });
@@ -3520,7 +3591,12 @@ function bindEvents() {
     if (!unsaved) return;
     e.preventDefault(); e.returnValue = '仍有内容未保存'; return e.returnValue;
   });
-  document.addEventListener('visibilitychange', () => { if (document.hidden) { flushDraft(); stopSpeaking(); flushKV(); } });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { flushDraft(); stopSpeaking(); flushKV(); return; }
+    renderHeader();
+    if (!session || sessionEditing) renderPractice();
+    if (!session && document.body.dataset.currentView === 'data') { renderWrong(); renderStats(); }
+  });
 
   onClick('clearAudioCacheBtn', clearAudioCache);
   on('pronunciationRate','change', e=>changePronunciationRate(e.target.value));
@@ -3554,6 +3630,12 @@ function bindEvents() {
   });
   onSeg('answerSeg', 'answer', (v) => { settings.answerType = v; saveSettings(); syncSettingsUI(); });
   onSeg('libModeSeg', 'mode', setLibMode);
+  onSeg('newWordOrderSeg', 'order', (v) => {
+    if (v !== 'curated' && v !== 'freq') return;
+    settings.newWordOrder = v; saveSettings(); syncSettingsUI();
+    if (!session || sessionEditing) renderPractice();
+    toast(v === 'curated' ? '新词顺序：精选词缀优先' : '新词顺序：高频基础优先');
+  });
 
   on('countSelect', 'change', (e) => { settings.count = e.target.value; saveSettings(); renderPickerState(); });
   on('reviewBatchSelect', 'change', (e) => { settings.reviewBatch = Number(e.target.value) === 10 ? 10 : 5; saveSettings(); renderPickerState(); });
@@ -3874,7 +3956,9 @@ async function init() {
     get rootData() { return rootData; },
     wordExamples, examplesHTML, EXAMPLE_BANK, rootEntry, drillRoots, startDrill, startSessionForWord,
     speak: speakWord, pronunciationSenses,
-    startSession, parseCSVWords, parseJSONWords, renderSession, gradeEnglish, buildChoices,
+    startSession, parseCSVWords, parseJSONWords, renderSession, gradeEnglish, buildChoices, dailyBatch,
+    invalidateLib, setLibMode, pruneFilters, isCuratedWord, isDemotedWord,
+    get filters() { return filters; },
     get sensitive() { return { loaded: SENSITIVE.loaded, count: SENSITIVE.words.size, removed: Array.from(SENSITIVE.removed) }; },
     isSensitiveWord, isDistractorSafe, isHiddenWord, isUnsafeMeaningText: isSubstringUnsafeMeaning, meaningsOverlap, spellingTooClose,
     blockWord: addBlockedWord, unblockLast: undoBlockedWord, get blockedWords() { return Array.from(blockedWords); },

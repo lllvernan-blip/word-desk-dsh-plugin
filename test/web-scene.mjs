@@ -699,3 +699,23 @@ test('retry-read restores the local draft, leaves a pending round opt-in, and ne
   assert.equal(state.mergedRoundKey,'')
   assert.match(state.notice,/用模型归入场景/)
 })
+
+test('plugin env: clearReview runs once via onSessionFinish, not on repeated onRenderFinish', () => {
+  let clearCalls = 0, mountCalls = 0
+  const ctx = vm.createContext({
+    window: { WordDeskScenes: { mount() { mountCalls++ }, clearReview() { clearCalls++ } } },
+    console, Map, Set, URL,
+    document: { getElementById: (id) => (id === 'sceneMount' ? {} : null), querySelector: () => null, querySelectorAll: () => [] },
+  })
+  vm.runInContext(readSite('env.js'), ctx)
+  const env = ctx.window.__WD_ENV
+  const s = { startedAt: 1, total: 2, answered: 2, source: 'sceneReview', queue: [{ word: { word: 'unhappy', meanings: ['不快乐的'] } }] }
+  env.onRenderFinish(s)
+  env.onRenderFinish(s)
+  assert.equal(mountCalls, 2)
+  assert.equal(clearCalls, 0)
+  env.onSessionFinish(s)
+  assert.equal(clearCalls, 1)
+  env.onSessionFinish({ ...s, answered: 0 })
+  assert.equal(clearCalls, 1)
+})
