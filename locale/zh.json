@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Word Desk 练习台",
-    "description": "在 DeepSeek Harness 里背单词、练场景对话和讲解；进度只保存在本机。"
+    "title": "单词场景练习台",
+    "description": "在 DeepSeek Harness 中通过词缀拆解背词，进行场景对话练习。学习进度保存在本机。"
   }
 }

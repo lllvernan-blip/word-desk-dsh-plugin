@@ -1,6 +1,9 @@
-# Word Desk · DSH 插件
+# 单词场景练习台（Word Desk） · DSH 插件
 
-Word Desk 是 DeepSeek Harness（DSH）的背单词 + 场景对话插件：在 DSH 内以同源 iframe 打开 Word Desk 静态站点，通过一次性令牌的 LLM 桥接，实现场景练习与多轮对话。
+单词场景练习台是 DeepSeek Harness（DSH）插件，支持词缀拆解背词和场景对话练习。
+
+- **词缀拆解背词**。按前缀或后缀选词，结合拆解提示猜词义，再核对答案。练词和点读无需调用模型。
+- **场景对话练习**。将新词归入生活场景，再用这些词与模型进行多轮对话。学习进度保存在本机，使用模型时，相关词汇、释义或对话内容会发送给 DSH 配置的模型服务。
 
 ## 系统架构
 
@@ -12,7 +15,7 @@ flowchart LR
     end
 
     subgraph DSH_CLIENT["DSH 浏览器半 (lib/client.js)"]
-        ENTRY["三入口挂载 (右侧栏 / 顶栏 / 左侧栏整页)"]
+        ENTRY["两入口挂载 (右侧栏 / 左侧栏整页)"]
         IFRAME["同源 iframe (/wd/)"]
         PROXY["postMessage 与 /wd-bridge 代理"]
     end
@@ -77,13 +80,13 @@ flowchart LR
 
 如果插件列表里已经有一个异常或旧版的 Word Desk，先把它移除，再按上面步骤安装 tgz；不要和 GitHub 安装混用。
 
-装好后，Word Desk 会出现在三个位置：右侧栏页签、顶栏的「Word Desk」按钮、左侧栏的整页入口。
+装好后，可从右侧栏页签或左侧栏整页入口打开「单词场景练习台」。
 
 ### 第一次打开：模型设置（同样不用改文件）
 
-插件不预设任何 provider / model。默认行为是自动使用这台 DSH 当前的默认模型；如果这台 DSH 还没有可用模型，Word Desk 会直接提示你：
+插件不预设任何 provider / model。默认行为是自动使用这台 DSH 当前的默认模型；如果这台 DSH 还没有可用模型，单词场景练习台会直接提示你：
 
-1. 打开「插件」→ 找到 Word Desk → 点进 `word-desk-bridge` 这一行。
+1. 打开「插件」→ 找到「单词场景练习台」 → 点进 `word-desk-bridge` 这一行。
 2. 在 provider / model 下拉里选一个可用组合，点「保存」。
 3. 下拉是空的，说明这台 DSH 还没登录或添加模型账号：先到 DSH 设置里登录模型，再回到这一行点「重新读取」。
 4. 保存后下一次对话即生效，不需要重启，也不需要编辑任何 yml 文件。
@@ -125,7 +128,7 @@ ERR_PNPM_GIT_RESOLVE_FAILED ... git ls-remote failed
 
 ## 环境要求
 
-- DeepSeek Harness（DSH）**0.2.2-rc.5**（当前适配版本）。
+- DeepSeek Harness（DSH）**0.4.0-rc.1**（当前适配版本）。
 - 桌面端使用：DSH Desktop。桌面端的 `desktop` profile 由 Electron 独占，命令行 `dsh plugin --profile desktop ...` 会被拒绝；桌面端请始终用应用内「插件 → 添加插件」。
 
 ## 开发者：其它安装方式
@@ -148,7 +151,7 @@ dsh plugin --profile web add github:lllvernan-blip/word-desk-dsh-plugin
 ## 启用与刷新
 
 - 安装后在插件列表确认该插件处于**已启用**状态。
-- 如界面提示需要重启或刷新，按提示操作。启用后会出现 Word Desk 的入口（右侧栏页签、顶栏入口，以及左侧栏的整页）。
+- 如界面提示需要重启或刷新，按提示操作。启用后会出现「单词场景练习台」的入口（右侧栏页签、左侧栏的整页）。
 - 更新需要手动操作：GitHub 上的新提交不会自动同步，也没有更新提示。分发版以新的 tgz 为准。
 
 ## 模型路由：运行时自适应
@@ -168,9 +171,9 @@ dsh plugin --profile web add github:lllvernan-blip/word-desk-dsh-plugin
 | --- | --- |
 | `AGENTS.md` | 仓库地图：每个文件干什么、改一处要同步哪一处 |
 | `lib/index.js` | Host 半：注册 `/wd` 静态路由、一次性令牌桥接、调用 LLM、模型路由解析 |
-| `lib/client.js` | Client 半（预构建）：注册侧栏页签 / 顶栏入口 / 左侧栏页面 / 插件页的模型选择 |
+| `lib/client.js` | Client 半（预构建）：注册侧栏页签 / 左侧栏页面 / 插件页的模型选择 |
 | `locale/`、`icon.svg` | DSH 读取的插件显示名、描述与图标 |
-| `assets/wd/` | Word Desk 静态站点与单词音频（包含音频分片，不含几千个散装文件） |
+| `assets/wd/` | 单词场景练习台静态站点与单词音频（包含音频分片，不含几千个散装文件） |
 | `cordis.patch.yml` | bundle patch：只插入 `word-desk-bridge`，不带模型默认值 |
 | `scripts/pack.mjs` | 可重复执行的打包与校验脚本，产物在 `dist/` |
 | `tools/check-drift.mjs` | 跨仓漂移检查：比对插件与源仓 word-desk 的词库、词根表、图标等副本 |
@@ -195,7 +198,7 @@ npm run pack:plugin -- --skip-tests
 ## 已知限制
 
 - 已在 **macOS 桌面端**和 **Windows 桌面端**完成实机验证：Host 静态路由返回 200、`/wd/bridge.js` 正常注入一次性令牌、插件行 `enabled: true`。Windows 那台缺 git，走的是本地 tgz。
-- 面向 DSH **0.2.2-rc.5**；peer 依赖 `@deepseek-ai/dsh-llm` 要求 `>=0.2.2-rc.5 <0.4.0-0`（并标记为 optional）。
+- 面向 DSH **0.4.0-rc.1**；peer 依赖 `@deepseek-ai/dsh-llm` 要求 `>=0.2.2-rc.5 <0.5.0-0`（并标记为 optional）。
 - 发音从原声源以更低码率压制，词数和音源不变，音质并非无损。词库仍随插件安装，播过的发音仍可缓存。
 - 插件界面文案目前为中文；`locale/` 只影响 DSH 插件列表里的名称与描述。
 
@@ -241,6 +244,6 @@ WORD_DESK_SOURCE=/path/to/word-desk npm run check:drift
 
 本插件的桥接代码（`lib/`、`cordis.patch.yml`）采用 [MIT](./LICENSE)。
 
-`assets/wd/` 是从 Word Desk 网页版带入的静态站点，其中的词库（ECDICT，MIT）、发音音频与声库等第三方内容遵循各自许可证，逐项列在 [NOTICE.md](./NOTICE.md)。
+`assets/wd/` 是从单词场景练习台网页版带入的静态站点，其中的词库（ECDICT，MIT）、发音音频与声库等第三方内容遵循各自许可证，逐项列在 [NOTICE.md](./NOTICE.md)。
 
 练词和点读不会自动请求模型。只有主动点「用模型归入场景」或主动进入相关场景对话操作时才需要模型；分组按钮会注明本轮词和释义会发给 DSH 模型。

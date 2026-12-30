@@ -838,7 +838,7 @@ if (process.argv.includes('--serve')) {
     assert.match(client, /不需要修改任何配置文件/)
   })
 
-  test('the client bundle parses, registers one factory and keeps its three entry points', () => {
+  test('the client bundle parses, registers one factory and keeps its two entry points', () => {
     const source = readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
     let registration
     vm.runInNewContext(source, {
@@ -857,7 +857,7 @@ if (process.argv.includes('--serve')) {
       throw new Error('unexpected client dependency: ' + name)
     })
     assert.equal(exports.isPlugin, true)
-    assert.equal(exports.inject.join(','), 'slots,sidebarRightTabs,sidebarRight,layout,connection')
+    assert.equal(exports.inject.join(','), 'slots,sidebarRightTabs,connection')
   })
 
   test('the package exports the locale and icon resources dsh reads for plugin metadata', () => {

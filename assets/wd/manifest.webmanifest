@@ -1,8 +1,8 @@
 {
   "id": "./",
-  "name": "单词翻译练习台",
-  "short_name": "词练台",
-  "description": "3400 个内置词按前后缀筛选，做中英互译练习，配合间隔重复复习的离线单词应用",
+  "name": "单词场景练习台",
+  "short_name": "单词场景练习台",
+  "description": "通过词缀拆解背词，按间隔重复计划复习。DSH 插件还支持场景对话练习。",
   "lang": "zh-CN",
   "dir": "ltr",
   "start_url": "./index.html",

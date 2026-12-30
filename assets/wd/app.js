@@ -1,5 +1,5 @@
 /* =========================================================
-   单词翻译练习台 · 核心应用逻辑（跨独立站与 DSH 插件共享）
+   单词场景练习台 · 核心应用逻辑（跨独立站与 DSH 插件共享）
    纯静态、无依赖；数据存 IndexedDB（不可用时降级 localStorage）
    ========================================================= */
 (() => {
@@ -11,7 +11,7 @@ const CONFIG = {
   contentUrl: './content/manifest.json',
   pageSize: 24,
   maxEvents: 1200,
-  version: '2026.12.16.4',
+  version: '2026.12.31.1',
   markReportUrl: ''
 };
 
@@ -1191,7 +1191,7 @@ const KV_LABELS = {
   wrong: '错题本', settings: '设置', stats: '统计', daily: '每日进度',
   markLog: '标记记录', markReportAt: '标记状态', blocked: '屏蔽词',
   audioProbe: '语音缓存', pasteList: '粘贴列表',
-  scenePractice: '场景练习', 'scenePractice.v1': '场景练习', 'scenePractice.v2': '场景练习',
+  scenePractice: '场景对话练习', 'scenePractice.v1': '场景对话练习', 'scenePractice.v2': '场景对话练习',
   'sceneLibrary.v1': '场景库', 'sceneReview.v1': '下一轮复习'
 };
 function kvFailLabel(keys) {
@@ -1853,7 +1853,7 @@ function normalizeDaily(raw) {
 
 function parseBackup(raw) {
   if (!isPlainObject(raw)) throw new Error('文件内容不是有效的 JSON 对象');
-  if (raw.app !== 'word-desk') throw new Error('这不是单词练习台的备份文件（缺少 app: "word-desk" 标记）');
+  if (raw.app !== 'word-desk') throw new Error('这不是单词场景练习台的备份文件（缺少 app: "word-desk" 标记）');
   const schema = raw.schemaVersion == null ? 0 : Number(raw.schemaVersion);
   if (!Number.isFinite(schema) || schema < 0) throw new Error('备份的 schemaVersion 字段无效');
   if (schema > BACKUP_SCHEMA) throw new Error(`备份版本 ${schema} 比当前应用（${BACKUP_SCHEMA}）新，请先更新应用再恢复`);
@@ -3890,7 +3890,7 @@ function showInitError(e) {
   document.body.insertAdjacentHTML('beforeend', `<div class="card init-error-card"><b>初始化失败（V${esc(CONFIG.version)}）</b><p>${esc(msg)}</p><div class="empty-actions"><button class="btn tiny" type="button" id="initRetryBtn">重试</button><button class="btn tiny ghost" type="button" id="initCopyBtn">复制错误信息</button></div></div>`);
   $('initRetryBtn').addEventListener('click', () => location.reload());
   $('initCopyBtn').addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(`单词练习台 V${CONFIG.version}\n${msg}\n${navigator.userAgent}`); toast('错误信息已复制'); }
+    try { await navigator.clipboard.writeText(`单词场景练习台 V${CONFIG.version}\n${msg}\n${navigator.userAgent}`); toast('错误信息已复制'); }
     catch (err) { toast('复制失败，请手动记录：' + msg); }
   });
 }

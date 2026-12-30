@@ -2,7 +2,7 @@
   "name": "word-desk-dsh-plugin",
   "version": "0.1.5",
   "private": true,
-  "description": "Word Desk inside DeepSeek Harness: same-origin iframe, scene practice and multi-turn dialogue over a one-shot-token LLM bridge",
+  "description": "Word Desk inside DeepSeek Harness: learn vocabulary through prefix and suffix analysis and practice it in multi-turn scenario dialogues",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -21,7 +21,7 @@
     "english-learning"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.5 <0.4.0-0"
+    "dsh": ">=0.2.2-rc.5 <0.5.0-0"
   },
   "scripts": {
     "test": "node test/sw-baseline.mjs",
@@ -63,7 +63,7 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.5 <0.4.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.5 <0.5.0-0",
     "@deepseek-ai/schemastery": ">=3.18.0 <4.0.0"
   },
   "peerDependenciesMeta": {

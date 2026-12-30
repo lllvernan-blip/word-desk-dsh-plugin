@@ -1,5 +1,5 @@
-/* 单词翻译练习台 · Service Worker（DSH 插件版） */
-const CACHE = 'wtp-shell-v91';
+/* 单词场景练习台 · Service Worker（DSH 插件版） */
+const CACHE = 'wtp-shell-v92';
 const CORE = [
   './',
   './index.html',

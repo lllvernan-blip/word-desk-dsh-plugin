@@ -1,5 +1,5 @@
 /* =========================================================
-   单词翻译练习台 · 长期场景库（Word Desk 插件增强）
+   单词场景练习台 · 长期场景库（Word Desk 插件增强）
    ---------------------------------------------------------
    新数据只写 sceneLibrary.v1；旧 scenePractice.v1/v2 只读迁移不改写。
    对话、草稿、复习集只留在页面 IndexedDB；插件和桥不落盘。
@@ -557,7 +557,7 @@ const promptSceneList = () => scenesSorted().slice(0, PROMPT_MAX_SCENES).map((s)
 
 function groupSystemPrompt() {
   return [
-    '你是「Word Desk」的英语学习教练。用户刚背完一组新词，现在要把新词并入一个长期生活场景库，随后进入场景对话。',
+    '你是「单词场景练习台」的英语学习教练。用户刚背完一组新词，现在要把新词并入一个长期生活场景库，随后进入场景对话。',
     '要求：',
     '1. 只能使用用户给出的新词，原样拼写，不得新增、改写或翻译。',
     '2. 强优先归入已有场景：只要语义合适，就必须放进已有场景，不要新建。',
@@ -594,7 +594,7 @@ function organizeUserMessage(anchorInfo, movableInfo) {
 
 function organizeSystemPrompt() {
   return [
-    '你是「Word Desk」的场景整理器。用户要把长期场景库里的空场景词重新归位。',
+    '你是「单词场景练习台」的场景整理器。用户要把长期场景库里的空场景词重新归位。',
     '规则：1. 有对话的场景是固定锚点：词表不能移出，只能接收新词。2. 只能整理可重排场景里的词，原样拼写。3. 优先归入已有锚点场景，确无归属再新建（避免标题语义重复）。4. 每词只归一个场景。',
     `5. 一次最多新建 ${MAX_NEW_SCENES} 个场景。6. 无法归类放 ungrouped。7. 只输出一个 JSON 对象，不要多余文字。`,
     '{"assignments":[{"sceneId":"锚点场景 id","words":["word"]}],"newScenes":[{"title":"运动","desc":"健身和户外活动","opening":"Ready for a workout?","words":["gym"]}],"ungrouped":[]}'
@@ -603,7 +603,7 @@ function organizeSystemPrompt() {
 
 function chatSystemPrompt(scene) {
   return [
-    '你是「Word Desk」的场景口语陪练。',
+    '你是「单词场景练习台」的场景口语陪练。',
     `当前场景：${scene.title}（${scene.desc || '日常交流'}）。本场景目标词：${scene.words.map((w) => w.word).join(', ')}。`,
     '对话规则：1. 用自然简单英文（A2~B1），每次 1~2 句并以简短问题结尾。2. 自然使用目标词，每次最多 3 个。3. 有错误挑最重要一处纠正，无错 has=false。4. 纠错给更自然完整说法并简短中文说明。5. 只输出 JSON：',
     '{"reply":"英文回复","replyZh":"中文翻译","correction":{"has":false,"original":"","fixed":"","note":""},"using":["word"]}'
@@ -620,7 +620,7 @@ function explainSystemPrompt(scene) {
 
 function rephraseSystemPrompt(scene) {
   return [
-    '你是「Word Desk」的场景口语老师。用户说到一半卡住了（可能夹中文、留空或只说一半），请换更简单口语的方式教他。',
+    '你是「单词场景练习台」的场景口语老师。用户说到一半卡住了（可能夹中文、留空或只说一半），请换更简单口语的方式教他。',
     `当前场景：${scene.title}（${scene.desc || '日常交流'}）。目标词：${scene.words.map((w) => w.word).join(', ')}。`,
     '要求：1. intro 给一句自然安抚或过渡；2. 1–2 条 A1~A2 英文替代表达贴合场景；3. note 简短中文说明差别或场合；4. 优先目标词与简单词；5. 不评价用户语法错误；6. 只输出 JSON：',
     '{"intro":"一句安抚或过渡","alternatives":[{"en":"英文表达","note":"一句中文说明差别或适用场合"}]}'
@@ -1083,7 +1083,7 @@ const emptyGuideHTML = () => '<div class="scene-empty scene-lib-empty"><b>场景
 function renderLibraryList() {
   const scenes = scenesSorted(), busy = state.busyKind === 'group' || state.busyKind === 'organize';
   const busyHtml = busy ? `${statusBox(state.busyKind === 'organize' ? '正在整理空场景的词…' : '正在把新词并入场景库…')}${retryLine()}` : '';
-  return `<div class="section-kicker">场景练习 · 长期场景库</div>${scenes.length ? '<p class="hint-line">场景按最近练习排序；新词会并入已有场景，有对话的场景保留全部历史。</p>' : ''}${busyHtml}${scenes.length ? `<div class="scene-grid">${scenes.map((s) => sceneCardHTML(s, false)).join('')}</div>${organizeButtonHTML()}` : emptyGuideHTML()}${errorBox('group')}${errorBox('organize')}${noticeBox()}`;
+  return `<div class="section-kicker">场景对话练习 · 长期场景库</div>${scenes.length ? '<p class="hint-line">场景按最近练习排序；新词会并入已有场景，有对话的场景保留全部历史。</p>' : ''}${busyHtml}${scenes.length ? `<div class="scene-grid">${scenes.map((s) => sceneCardHTML(s, false)).join('')}</div>${organizeButtonHTML()}` : emptyGuideHTML()}${errorBox('group')}${errorBox('organize')}${noticeBox()}`;
 }
 
 function bubbleHTML(m, fresh) {
@@ -1156,7 +1156,7 @@ function render() {
   const root = state.root;
   if (!root) return;
   const active = activeScene();
-  if (layerTitleEl) layerTitleEl.textContent = active ? active.title : state.busyKind === 'group' ? '新词归类' : '场景练习';
+  if (layerTitleEl) layerTitleEl.textContent = active ? active.title : state.busyKind === 'group' ? '新词归类' : '场景对话练习';
   const prevLog = $('.chat-log', root), prevScroll = prevLog ? prevLog.scrollTop : 0;
   const stick = state.scrollToBottom || !prevLog || (prevLog.scrollHeight - prevLog.scrollTop - prevLog.clientHeight < 32);
   const prevInput = $('[data-scene-input]', root), hadFocus = !!prevInput && document.activeElement === prevInput;
@@ -1173,9 +1173,9 @@ function render() {
   state.rephraseFresh = false;
 
   const body = !state.hydrated
-    ? `<div class="section-kicker">场景练习</div>${statusBox('正在准备场景库…')}`
+    ? `<div class="section-kicker">场景对话练习</div>${statusBox('正在准备场景库…')}`
     : (cache.readState !== 'ok' || state.readBlocked) && !cache.library
-      ? (state.busyKind === 'read' ? `<div class="section-kicker">场景练习 · 本机存储</div>${statusBox('正在重新读取本机记录…')}` : `<div class="section-kicker">场景练习 · 本机存储</div><div class="scene-error" role="alert"><b>未保存 · 暂时读不到本机记录，已暂停保存</b><p>为了不覆盖已有的场景和对话，分组、开场白、发言和草稿都不会写入。请稍后重试。</p><p class="hint-line">原因：${esc(readErrorLabel(cache.readError))}</p><button class="btn primary tiny" type="button" data-scene="retry-read">重试读取</button></div>`)
+      ? (state.busyKind === 'read' ? `<div class="section-kicker">场景对话练习 · 本机存储</div>${statusBox('正在重新读取本机记录…')}` : `<div class="section-kicker">场景对话练习 · 本机存储</div><div class="scene-error" role="alert"><b>未保存 · 暂时读不到本机记录，已暂停保存</b><p>为了不覆盖已有的场景和对话，分组、开场白、发言和草稿都不会写入。请稍后重试。</p><p class="hint-line">原因：${esc(readErrorLabel(cache.readError))}</p><button class="btn primary tiny" type="button" data-scene="retry-read">重试读取</button></div>`)
       : state.activeSceneId && cache.library ? renderScene(freshFrom, hintFresh, rephraseFresh) : renderLibraryList();
   const paused = cache.readState !== 'ok' && cache.library ? '<div class="scene-save-pause" role="status"><b>未保存 · 暂时读不到本机记录，已暂停保存</b>；当前内容先留在内存，恢复后会重新读取，不会覆盖旧数据。<button class="btn ghost tiny" type="button" data-scene="retry-read">重试读取</button></div>' : '';
   root.innerHTML = `<section class="scene-panel${screenChanged ? ' is-enter' : ''}">${storageFailHTML()}${unsavedHTML()}${paused}${body}</section>`;
@@ -1211,7 +1211,7 @@ function renderHome() {
     const recent = scenes.slice(0, 3), more = scenes.length - recent.length, expanded = state.libraryExpanded;
     listBody = `<p class="hint-line">最近练过的场景。练完后可选择把新词归入这里；对话保存在本机。</p><div class="scene-grid scene-lib-recent">${recent.map((s) => sceneCardHTML(s, true)).join('')}</div>${more > 0 ? `<div class="action-row scene-lib-more"><button class="btn ghost tiny" type="button" data-lib="toggle-all">${expanded ? '收起全部场景' : `全部场景（${scenes.length}）`}</button></div>` : ''}${expanded ? `<div class="scene-lib-all" data-scene-lib-all><div class="scene-grid">${scenes.map((s) => sceneCardHTML(s, true)).join('')}</div></div>` : ''}<div class="action-row scene-lib-footer"><button class="btn ghost tiny" type="button" data-lib="organize" title="空场景重新归类；有对话的场景只增词、不迁出">整理场景</button></div>${state.confirmOrganize && state.organizePreview ? organizeConfirmHTML(state.organizePreview) : ''}`;
   }
-  homeListEl.innerHTML = `<div class="scene-lib-head"><span class="section-kicker">场景练习 · 长期场景库</span><span class="scene-lib-count">${scenes.length ? `${scenes.length} 个场景` : '还没有场景'}</span></div>${legacyBannerHTML()}${storageFailHTML()}${listBody}${errorBox('group')}${errorBox('organize')}${noticeBox()}`;
+  homeListEl.innerHTML = `<div class="scene-lib-head"><span class="section-kicker">场景对话练习 · 长期场景库</span><span class="scene-lib-count">${scenes.length ? `${scenes.length} 个场景` : '还没有场景'}</span></div>${legacyBannerHTML()}${storageFailHTML()}${listBody}${errorBox('group')}${errorBox('organize')}${noticeBox()}`;
 }
 
 function renderAll() { renderHome(); if (state.root) render(); renderLauncher(); }
@@ -1400,7 +1400,7 @@ function renderLauncher() {
   const scene = activeScene(), busy = ['group', 'organize', 'read'].includes(state.busyKind);
   const needsChoice = cache.readState === 'ok' && !busy && state.roundKey
     && state.roundKey !== state.mergedRoundKey && state.batchWords.length > 0;
-  const title = needsChoice ? '可选 · 场景练习' : '场景对话';
+  const title = needsChoice ? '可选 · 场景对话练习' : '场景对话';
   const text = needsChoice ? '点按钮才会把本轮词和释义发给 DSH 模型。只复习单词不用点。'
     : state.busyKind === 'read' ? '正在重新读取本机记录…'
     : (state.readBlocked || cache.readState !== 'ok') ? '场景库暂时读不到，未改写任何数据。'

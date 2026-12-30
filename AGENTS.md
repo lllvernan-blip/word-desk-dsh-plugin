@@ -1,4 +1,4 @@
-# Word Desk · DSH 插件 — 仓库地图
+# 单词场景练习台（Word Desk） · DSH 插件 — 仓库地图
 
 给接手的人和 agent 看。用户怎么装看 [README](./README.md)，版权归属看 [NOTICE](./NOTICE.md)。
 
@@ -6,16 +6,26 @@
 
 ## 是什么
 
-DeepSeek Harness 的背单词插件。在 DSH 里以同源 iframe 打开一个静态练习站，通过一次性令牌的桥接调用宿主自己的 LLM。
+DeepSeek Harness 插件，支持词缀拆解背词和场景对话练习。在 DSH 里以同源 iframe 打开一个静态练习站，通过一次性令牌的桥接调用宿主自己的 LLM。
 
 两半：
 
 - **Host 半** `lib/index.js` — 注册 `/wd/` 静态路由、签发一次性令牌、把页面发来的对话转给 `ctx.llm.stream`，并解析该用哪个 provider/model。
-- **浏览器半** `lib/client.js` — 在 DSH 里注册三个入口（右侧栏页签、顶栏按钮、左侧栏整页），把页面装进 iframe，并代理页面与 Host 之间的消息。
+- **浏览器半** `lib/client.js` — 在 DSH 里注册两个入口（右侧栏页签、左侧栏整页），把页面装进 iframe，并代理页面与 Host 之间的消息。
 
 `assets/wd/` 是练习站本体，最初从 Word Desk 网页版带入，此后两边已各自演进、出现明显分叉，除由同步脚本镜像的页面、样式、逻辑与分义项录音外，插件特有能力不回同步到网页版。
 
 共享内容（词根表 `content/roots.json` 与 `roots-data.js`）需要按需手动同步。源房在 word-desk 仓库的 `tools/build-roots.py`，它拿那边的种子 roots.json 当底，按规则把可透明拆解的内置词补进 `words`。要改词根去那边改、重新生成，再把 `content/roots.json`、`roots-data.js` 和三件套的最后一步（`content/manifest.json` 里的 `roots.version` / `roots.count`、`sw.js` 的缓存版本）一起同步过来，少一步用户就拿不到新表。
+
+## AI Coding 标准工作流（SDD 规范驱动 + AI-DLC 人工审批 + 可选 TDD）
+
+1. **确认需求**。收到目标后，先静默只读 README、项目规则和相关源码，归纳目标、范围与验收标准，主动追问缺失或有歧义的内容。等用户确认后再推进。
+2. **先审文档**。新功能或大改动先在仓库的 `docs/` 下创建或更新 `PRD.md`（需求与验收标准）、`ARCHITECTURE.md`（技术方案与架构合写）、`ROADMAP.md`（阶段、交付物与验收条件）。用户批准三份文档后才能编码。小修补可在任务中简记改法和验证方式，按一个阶段处理。
+3. **按规范实现**。遵守本仓 AGENTS、RULES 中的编码、Git、测试质量和安全约定，以及下文的同步要求。核心业务逻辑默认采用 TDD，先写测试并确认按预期失败，再实现、跑通并重构。UI 和探索性原型可灵活安排测试顺序，仍须验证。
+4. **逐阶段验收**。按路线图推进，每阶段列出已完成功能、测试结果、可体验的成果与操作步骤、风险和下一步。等待用户明确验收通过，才能进入下一阶段。
+5. **最终交付**。核对文档与实现一致，提供可复跑的验证命令、实际结果和测试报告，列明失败项、未验证项及原因。
+
+**变更管理**贯穿全程。已确认范围内的日常实现细节由 AI 自主决定。发现需求不合理、方案不可行或范围扩大时，立即暂停相关工作，说明原因、影响和备选方案，更新相关文档并标明待确认的变更，等用户确认后再继续。
 
 ## 文件地图
 
@@ -82,7 +92,7 @@ DeepSeek Harness 的背单词插件。在 DSH 里以同源 iframe 打开一个�
 - **查跨仓漂移**：`npm run check:drift`，工作区默认使用同级的 `../site`，也可 `npm run check:drift -- --source <路径>`；源仓不在场就跳过并退出 0
 - **打分发件**：`npm run pack:plugin`，产物在 `dist/`
 - **改词库**：`assets/wd/words-core.js` 是生成物，重新生成后要重新应用文件头记的四条手改备忘
-- **发版**：改 `version` → 跑 `test:all` → `pack:plugin` → 提交 → 推送 → 把新 tgz 发给用的人
+- **发版**：验收通过且需要发布时，改 `version` → 跑 `test:all` → `pack:plugin` → 提交 → 推送 → 把新 tgz 发给用的人
 
 
 分义项录音和授权清单从 `../site/dist/content/pronunciation/` 同步，由网页仓 `tools/sync-plugin.mjs` 管理；不存在上层工作区也能运行。检查时用 `--check --plugin-root <插件仓路径>`。更新现有安装前先导出备份并完全退出 DSH，不能在宿主运行时替换链接目录。

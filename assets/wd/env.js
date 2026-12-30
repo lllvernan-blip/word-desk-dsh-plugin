@@ -1,4 +1,4 @@
-/* 单词翻译练习台 · DSH 插件环境适配（神经语音 + 场景对话 + 宿主机桥接） */
+/* 单词场景练习台 · DSH 插件环境适配（神经语音 + 场景对话 + 宿主机桥接） */
 const NEURAL = {
   dir: './audio-neural/',
   indexUrl: './audio-neural/index.json',
@@ -121,19 +121,19 @@ function isAudioUrl(url) {
         <div class="home-route" aria-hidden="true">
           <span class="home-route-step">① 背今天的词</span>
           <span class="home-route-arrow">→</span>
-          <span class="home-route-step">② 可选场景练习</span>
+          <span class="home-route-step">② 场景对话练习（可选）</span>
         </div>
         <div class="scene-review-holder" id="sceneReview" hidden></div>
         <div class="home-step-head home-step-head--practice">
           <span class="home-step-kicker">第一步</span>
           <h2 class="home-step-title">背今天的词</h2>
-          <p class="home-step-desc">练完就可以休息。需要场景练习时，再选择用模型整理本轮单词。</p>
+          <p class="home-step-desc">结合词缀拆解提示猜词义，再核对答案。练完后可让模型把本轮单词归入场景。</p>
         </div>`);
       vp.insertAdjacentHTML('beforeend', `
         <div class="home-step-head home-step-head--scenes">
           <span class="home-step-kicker">第二步</span>
           <h2 class="home-step-title">进场景，把词说出来</h2>
-          <p class="home-step-desc">对话跟着场景长期保留；点开场景会进入独立对话层，只显示对话本身。</p>
+          <p class="home-step-desc">选一个生活场景，用学过的词和 DSH 模型对话。下次打开同一场景，可以接着聊。</p>
         </div>
         <div class="scene-library-holder" id="sceneLibrary"></div>`);
     }
@@ -225,7 +225,7 @@ function isAudioUrl(url) {
         if (s.source === 'sceneReview' && window.WordDeskScenes && typeof window.WordDeskScenes.clearReview === 'function') {
           window.WordDeskScenes.clearReview((s.queue || []).map((c) => (c && c.word ? c.word.word : '')).filter(Boolean));
         }
-      } catch (e) { console.error('[word-desk] 场景练习挂载失败', e); }
+      } catch (e) { console.error('[word-desk] 场景对话练习挂载失败', e); }
     },
     flushDraft() {
       try { window.WordDeskScenes && window.WordDeskScenes.flush && window.WordDeskScenes.flush(); } catch (e) {}
